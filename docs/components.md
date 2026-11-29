@@ -27,7 +27,9 @@ Python standard library only:
 }
 ```
 
-`profile` is the compose profile it switches on (`null` for `core`, which is always on). `needs.secrets`
+`profile` is the compose profile it switches on (`null` for `core`, which is always on). A component with
+no containers may instead name a `switch`: `guard` ([guard.md](guard.md)) is on when the checkout is in
+maintainer mode. `needs.secrets`
 are names only, checked for a value in the env files compose reads. `tests/test_components.py` fails CI
 when a shipped definition and `compose.yaml` disagree, or a profiled service belongs to no component.
 
@@ -35,7 +37,7 @@ when a shipped definition and `compose.yaml` disagree, or a profiled service bel
 
 | Tier | Ships in | Maintained by | Example |
 |---|---|---|---|
-| `built-in` | This repo, with images we publish and CI tests | Canopy | `voice`, `agents`, `ui`, `google-workspace`, `search`, `storage`, `memory`, `tunnel`, `tailnet` |
+| `built-in` | This repo, with images we publish and CI tests | Canopy | `voice`, `agents`, `ui`, `google-workspace`, `search`, `storage`, `memory`, `tunnel`, `tailnet`, `guard` |
 | `suggested` | This repo as a documented recipe that pulls an **upstream** image | Upstream; we keep the recipe working | A Wyoming speech-to-text server; a Home Assistant wake-word satellite |
 | `local` | The deployment's own overlay, never this repo | The deployment | Anything specific to one install: its own models, proxies, agents |
 

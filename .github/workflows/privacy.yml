@@ -1,0 +1,57 @@
+# The guard's server-side checks (docs/guard.md). Both are required on main by scripts/guard-ruleset.sh.
+# CI logs on a public repo are public: these jobs print locations and list numbers, never a term, a
+# matched line or a decrypted list. pull_request only, never pull_request_target: a fork's run gets no
+# secrets, so `terms` fails on it and a maintainer re-runs it from a branch here (docs/guard.md).
+name: privacy
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  data-shape:
+    name: data-shape
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Files that look like user data
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: python3 guard/guard.py data-shape --base "$BASE" --head "$HEAD"
+
+  terms:
+    name: terms
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # The scanner and the lists come from the base branch, so a pull request cannot change the code that
+      # runs with GUARD_AGE_KEY, or drop a list to pass.
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          path: .guard-base
+          sparse-checkout: guard
+          persist-credentials: false
+      - run: sudo apt-get install -y -qq age >/dev/null
+      - name: Private terms in the added lines and messages
+        env:
+          GUARD_AGE_KEY: ${{ secrets.GUARD_AGE_KEY }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          guard=.guard-base/guard
+          if [ ! -f "$guard/guard.py" ]; then
+            echo "guard: the base branch has no guard yet, so this run uses the pull request's copy"
+            guard=guard
+          fi
+          python3 "$guard/guard.py" ci-terms --base "$BASE" --head "$HEAD" --lists "$guard/terms"

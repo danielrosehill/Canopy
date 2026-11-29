@@ -55,6 +55,10 @@
     canopy backups                  the snapshots at the target
     canopy backup-plan              what a restore would bring back and overwrite
     canopy restore [--replace]      bring back the latest backup, stopping the stack to do it
+    canopy maintainer on | off | status    this checkout: read-only user install (default) or a
+                                    contributor's, pushing through the guard hooks (docs/guard.md)
+    canopy guard encrypt-terms [--login NAME]    your terms file, encrypted to the repo key, as
+                                    guard/terms/<login>.age to commit in a pull request
 
     CANOPY_AGENT_DATA   default ~/canopy/agent-data
     CANOPY_OVERLAY      a git URL. Its clone, in $CANOPY_DATA/overlay, replaces CANOPY_AGENT_DATA
@@ -62,6 +66,7 @@
     CANOPY_DATA         default ~/canopy/data
     CANOPY_API_URL      default http://127.0.0.1:8090
     CANOPY_API_TOKEN    default: read from $CANOPY_DATA/api/token
+    CANOPY_GUARD_TERMS  default $CANOPY_AGENT_DATA/guard/terms.txt (in the overlay, if one is set)
 """
 from __future__ import annotations
 
@@ -322,6 +327,7 @@ def make_data_folders(data: Path) -> None:
 
 
 def init() -> int:
+    mark_user_install()
     p = overlay_sync()
     if p.overlay:   # nothing is copied into the clone: the overlay repo holds the config
         make_data_folders(p.data)
@@ -341,6 +347,190 @@ def init() -> int:
         secrets.chmod(0o600)
     print(f"agent data: {agent}\ndata:       {data}\nsettings:   {secrets}")
     return 0
+
+
+# --- read-only checkouts and maintainer mode (docs/guard.md) ---------------------------------------------
+
+READONLY_PUSHURL = "DISABLED--canopy-user-install"
+READONLY_HOOK = """#!/bin/sh
+echo "canopy: this checkout is a user install, so pushing is off. To contribute, run" >&2
+echo "'canopy maintainer on' (docs/guard.md)." >&2
+exit 1
+"""
+
+
+def repo_git(*args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", str(REPO), *args], capture_output=True, text=True)
+
+
+def git_dir() -> Path | None:
+    """This checkout's git folder, or None if it is not a checkout (an image, a tarball)."""
+    if IN_CLI or not (REPO / ".git").exists():
+        return None
+    done = repo_git("rev-parse", "--absolute-git-dir")
+    return Path(done.stdout.strip()) if done.returncode == 0 else None
+
+
+def cfg(key: str) -> str | None:
+    done = repo_git("config", "--local", "--get", key)
+    return done.stdout.rstrip("\n") if done.returncode == 0 else None
+
+
+def set_cfg(key: str, value: str | None) -> None:
+    if value is None:
+        repo_git("config", "--local", "--unset-all", key)
+    else:
+        repo_git("config", "--local", key, value)
+
+
+def shipped_hooks() -> str:
+    return str(REPO / "guard" / "hooks")
+
+
+def readonly_hooks(gd: Path) -> Path:
+    return gd / "canopy-readonly-hooks"
+
+
+def has_origin() -> bool:
+    return repo_git("remote", "get-url", "origin").returncode == 0
+
+
+def maintainer_mode() -> bool:
+    return cfg("canopy.maintainer") == "true"
+
+
+def guard_terms() -> Path:
+    if os.environ.get("CANOPY_GUARD_TERMS"):
+        return Path(os.environ["CANOPY_GUARD_TERMS"]).expanduser()
+    return places().source / "guard" / "terms.txt"
+
+
+def mark_user_install() -> bool:
+    """A checkout not in maintainer mode cannot push: a push URL that is not one, no credential helper,
+    and a pre-push hook that refuses. What it had before is kept in canopy.saved*, for maintainer mode.
+    True if this changed anything."""
+    gd = git_dir()
+    if gd is None or maintainer_mode():
+        return False
+    if cfg("canopy.saved") is None:
+        hooks = cfg("core.hooksPath")
+        for key, value in (("canopy.savedPushurl", cfg("remote.origin.pushurl")),
+                           ("canopy.savedCredentialHelper", cfg("credential.helper") or None),
+                           ("canopy.savedHooksPath",
+                            hooks if hooks not in (shipped_hooks(), str(readonly_hooks(gd))) else None)):
+            if value and value != READONLY_PUSHURL:
+                set_cfg(key, value)
+        set_cfg("canopy.saved", "true")
+    folder = readonly_hooks(gd)
+    hook = folder / "pre-push"
+    want = [("credential.helper", ""), ("core.hooksPath", str(folder))]
+    if has_origin():
+        want.insert(0, ("remote.origin.pushurl", READONLY_PUSHURL))
+    changed = not hook.is_file() or hook.read_text() != READONLY_HOOK
+    if changed:
+        folder.mkdir(exist_ok=True)
+        hook.write_text(READONLY_HOOK)
+        hook.chmod(0o755)
+    for key, value in want:
+        if cfg(key) != value:
+            set_cfg(key, value)
+            changed = True
+    if changed and not NOTICES.get("readonly"):
+        NOTICES["readonly"] = True
+        print(f"note: {REPO} is marked as a user install, so it cannot push. To contribute: "
+              "`canopy maintainer on` (docs/guard.md)", file=sys.stderr)
+    return changed
+
+
+def load_guard():
+    import importlib.machinery
+    import importlib.util
+    loader = importlib.machinery.SourceFileLoader("canopy_guard", str(REPO / "guard" / "guard.py"))
+    spec = importlib.util.spec_from_loader("canopy_guard", loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+def maintainer_status() -> dict:
+    gd = git_dir()
+    terms = guard_terms()
+    return {"checkout": str(REPO), "git": gd is not None, "maintainer": maintainer_mode(),
+            "push_url": cfg("remote.origin.pushurl"), "credential_helper": cfg("credential.helper"),
+            "hooks_path": cfg("core.hooksPath"), "chained_hooks": cfg("canopy.chainHooksPath"),
+            "terms": str(terms), "terms_exist": terms.is_file()}
+
+
+def maintainer(args: list[str]) -> int:
+    sub = args[0] if args else "status"
+    gd = git_dir()
+    if gd is None:
+        sys.exit(f"{REPO} is not a git checkout")
+    if sub == "on":
+        terms = guard_terms()
+        if not terms.is_file():
+            sys.exit(f"maintainer mode needs your terms file at {terms}, and it does not exist. Copy "
+                     f"{REPO / 'examples/overlay/guard/terms.txt.example'} there and put your own private terms "
+                     "in it (docs/guard.md). Nothing was changed.")
+        try:
+            load_guard().parse_terms(terms.read_text())
+        except ValueError as e:
+            sys.exit(f"{terms}: {e}. Nothing was changed.")
+        hooks = cfg("core.hooksPath")
+        chain = cfg("canopy.savedHooksPath") or (
+            hooks if hooks and hooks not in (shipped_hooks(), str(readonly_hooks(gd))) else None)
+        if cfg("remote.origin.pushurl") == READONLY_PUSHURL:
+            set_cfg("remote.origin.pushurl", cfg("canopy.savedPushurl"))
+        if cfg("credential.helper") == "":
+            set_cfg("credential.helper", cfg("canopy.savedCredentialHelper"))
+        set_cfg("core.hooksPath", shipped_hooks())
+        set_cfg("canopy.chainHooksPath", chain)
+        set_cfg("canopy.guardTerms", str(terms.resolve()))
+        set_cfg("canopy.maintainer", "true")
+        print(f"maintainer mode on: pushing goes through {shipped_hooks()}, checking against {terms}"
+              + (f", then your hooks in {chain}" if chain else ""))
+        return 0
+    if sub == "off":
+        set_cfg("canopy.maintainer", None)
+        mark_user_install()
+        print("maintainer mode off: this checkout is a read-only user install")
+        return 0
+    if sub == "status":
+        st = maintainer_status()
+        if "--json" in args:
+            print(json.dumps(st, indent=2))
+        else:
+            print(f"{'maintainer' if st['maintainer'] else 'user install (read-only)'}: {st['checkout']}")
+            for k in ("push_url", "credential_helper", "hooks_path", "chained_hooks", "terms"):
+                print(f"  {k:18} {st[k] if st[k] is not None else '-'}")
+            if st["maintainer"] and not st["terms_exist"]:
+                print("  the terms file is missing: commits and pushes are refused until it exists")
+        return 0
+    sys.exit("usage: canopy maintainer on | off | status [--json]")
+
+
+def github_login(args: list[str]) -> str:
+    if "--login" in args:
+        i = args.index("--login")
+        login = args[i + 1] if i + 1 < len(args) else ""
+    else:
+        login = ""
+        if shutil.which("gh"):
+            done = subprocess.run(["gh", "api", "user", "--jq", ".login"], capture_output=True, text=True)
+            login = done.stdout.strip() if done.returncode == 0 else ""
+        login = login or (cfg("github.user") or "")
+    if not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})", login):
+        sys.exit("cannot tell your GitHub login: pass --login NAME")
+    return login
+
+
+def guard_cmd(args: list[str]) -> int:
+    if args[:1] == ["encrypt-terms"]:
+        out = REPO / "guard" / "terms" / f"{github_login(args[1:])}.age"
+        return subprocess.call([sys.executable, str(REPO / "guard" / "guard.py"), "encrypt-terms",
+                                "--terms", str(guard_terms()), "--recipients", str(REPO / "guard" / "recipient.txt"),
+                                "--out", str(out)])
+    sys.exit("usage: canopy guard encrypt-terms [--login NAME]")
 
 
 def compose_args() -> list[str]:
@@ -374,6 +564,7 @@ def compose(*args: str) -> int:
 
 
 def up(args: list[str]) -> int:
+    mark_user_install()
     p = overlay_sync()
     if p.overlay:
         if not (p.source / "config").is_dir():
@@ -477,6 +668,7 @@ def update(args: list[str] | tuple = ()) -> int:
     runs first, once there is a new version to move to. The backup of a stack that is down is skipped."""
     if IN_CLI:
         sys.exit("run `canopy update` on the host, not in the cli container")
+    mark_user_install()
     if places().overlay:
         overlay_sync()   # so a CANOPY_TAG changed in the overlay is the one updated to
     before = canopy_images() or running_images()
@@ -1057,7 +1249,8 @@ def component_rows() -> list[dict]:
     for c in load_components():
         profile = c.get("profile")
         missing = [s for s in c.get("needs", {}).get("secrets", []) if not env.get(s)]
-        rows.append({"name": c["name"], "tier": c["tier"], "on": profile is None or profile in profiles,
+        on = maintainer_mode() if c.get("switch") == "maintainer" else profile is None or profile in profiles
+        rows.append({"name": c["name"], "tier": c["tier"], "on": on,
                      "profile": profile, "tested": bool(c.get("tested")),
                      "ram_estimate_mb": c.get("ram_estimate_mb"), "missing_secrets": missing,
                      "summary": c.get("summary", "")})
@@ -1124,6 +1317,10 @@ def main() -> int:
         return update(args)
     if cmd == "auto-update":
         return auto_update(args)
+    if cmd == "maintainer":
+        return maintainer(args)
+    if cmd == "guard":
+        return guard_cmd(args)
     if cmd == "watchdog":
         return watchdog(args)
     if cmd == "down":
