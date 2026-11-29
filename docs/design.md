@@ -83,7 +83,7 @@ CLI are all clients of one contract.
 | `/v1/catalogue/search`, `/records/{id}`, `/marketplaces`, `/sync` | Search, read, manage | `catalogue` |
 | `POST /v1/embeddings` | OpenAI-compatible embeddings | Ollama, fallback |
 | `/v1/embeddings/pending`, `/run` | Incremental embedding | `catalogue`, `memory` |
-| `/v1/memory/...` | Namespaces, remember, recall | `memory` |
+| `/v1/memory/stats`, `/namespaces`, `/export` | Operators: totals, listing, the readable export (agents use the MCP tools) | `memory` |
 | `/v1/storage/stage`, `/buckets` | Upload, presigned URL, expiry | `storage` |
 | `/v1/jobs`, `/jobs/{id}/run`, `/jobs/{id}/history` | Inspect and trigger | Scheduler |
 | `/v1/backup`, `/backup/config` | Run, list, plan a restore | Backup job |
@@ -344,9 +344,32 @@ touch Canopy's MIT.
 
 ## Memory
 
-A general memory with namespaces, as an opt-in service, in the same Postgres with pgvector. It exposes an MCP server for agents and routes on the
-API for operators. Tools: `remember`, `recall`, `list_memories`, `list_namespaces`, `update_memory`,
-`forget`.
+A general memory with namespaces, as an opt-in service (component `memory`, built 2026-11-29), in the same
+Postgres with pgvector. It exposes an MCP server for agents (`python -m canopy.memory serve`) and routes on
+the API for operators (`/v1/memory/stats`, `/namespaces`, `/export`). Setup, tools and the import format:
+[memory.md](memory.md).
+
+- **Readable first.** `workspace.memories` holds the text and its vector in one row, and every write changes
+  both in one transaction, so they cannot drift apart. Embedding runs before the transaction; when it fails
+  the text is saved with a NULL vector (`stored_unindexed`), found by keyword at once, and embedded by the
+  `memory-embed` job, which writes a vector only onto the text it was made from. There is no second store
+  to keep in step, so nothing needs a reindex to repair a gap between text and vectors.
+- **Ids are UUIDs** (migration `004_memory.sql`). The id column itself changed type, rather than gaining a
+  second `uuid` column: nothing had served the table, so no bigint id was ever handed out, and one id per
+  row keeps the tools, the export and the import on the same key. An imported store keeps its ids.
+- **Hybrid recall, as the catalogue does it.** Vector top 50 (pgvector HNSW, `hnsw.iterative_scan` so a
+  namespace filter does not starve the result) and full-text top 50 (generated `tsvector` with the `simple`
+  config, since memories are in more than one language; any of the query's words), fused by `ranking.fuse`
+  (vectors 3:1), the same text collapsed to one hit with `also_in`, then the top 30 reranked by
+  `ranking.rerank` on their text. `min_score` applies to the vector half only: a keyword match is kept for
+  the reranker to judge.
+- **Restatements.** `remember` refuses a text at cosine 0.88 or more against one in the same namespace, and
+  the same text (case and whitespace aside) even with no vector to compare. 0.88 was measured on bge-m3:
+  paraphrases 0.90-0.97, different facts about one person 0.67-0.74, one fact in two languages about 0.79.
+- **A restricted view** is a second container with `MEMORY_ALLOWED_NAMESPACES`, as the scoped catalogue is
+  one with `CATALOGUE_MARKETPLACES`: per instance, by environment, never by an argument an agent could get wrong.
+- **Readable export.** `memory-export` writes Markdown and JSONL per namespace daily to
+  `$CANOPY_DATA/memory-export`, which `backup-data` includes beside the database dump.
 
 ## Database
 
@@ -651,7 +674,7 @@ Each step ends with a clean install on an empty machine, and the contract suite 
 6. **Done.** The `canopy-connector` and `canopy-manager` plugins, the prompt hook, MCP Skills extension,
    manual and API reference.
 7. Dashboard.
-8. Memory.
+8. **Built 2026-11-29.** Memory: component `memory`, see [memory.md](memory.md).
 9. Cache, if measurement still supports it.
 10. Stable ids.
 

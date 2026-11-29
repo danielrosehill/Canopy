@@ -134,7 +134,9 @@ services:
       EMBED_FALLBACK: ${EMBED_FALLBACK:-}
       EMBED_QUERY_PROVIDER: ${EMBED_QUERY_PROVIDER:-}
       EMBED_ON_SYNC: ${EMBED_ON_SYNC:-false}
+      EMBED_MODEL: ${EMBED_MODEL:-bge-m3}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      CANOPY_PROFILES: ${COMPOSE_PROFILES:-}         # turns on what a component needs here, e.g. memory's jobs
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-canopy}   # dumps and restores both databases
       CANOPY_STORAGE_PUBLIC_URL: ${CANOPY_STORAGE_PUBLIC_URL:-http://127.0.0.1:${CANOPY_STORAGE_PORT:-3900}}
       CANOPY_STORAGE_CAPACITY_GB: ${CANOPY_STORAGE_CAPACITY_GB:-10}
@@ -160,6 +162,7 @@ services:
       - ${CANOPY_DATA:-${HOME}/canopy/data}/backups:/backups
       - ${CANOPY_DATA:-${HOME}/canopy/data}/storage-secrets:/storage-secrets
       - ${CANOPY_DATA:-${HOME}/canopy/data}/context:/context
+      - ${CANOPY_DATA:-${HOME}/canopy/data}/memory-export:/memory-export
     depends_on:
       gateway:
         condition: service_started
@@ -200,6 +203,31 @@ services:
       - ${CANOPY_DATA:-${HOME}/canopy/data}/api:/api:ro
     restart: unless-stopped
     networks: [canopy]
+
+  # Memory (docs/memory.md): namespaced memories in Postgres with pgvector, as an MCP server. Register it in
+  # servers.json as `memory` at http://memory:3000/mcp. A second container with MEMORY_ALLOWED_NAMESPACES is
+  # a restricted view of the same store.
+  memory:
+    <<: *canopy
+    profiles: [memory]
+    command: ["python", "-m", "canopy.memory", "serve"]
+    healthcheck: *mcp-health
+    environment:
+      <<: *canopy-db
+      CANOPY_API_TOKEN: ${CANOPY_API_TOKEN:-}
+      EMBED_PROVIDER: ${EMBED_PROVIDER:-}
+      EMBED_MODEL: ${EMBED_MODEL:-bge-m3}
+      RERANK_MODEL: ${RERANK_MODEL:-}
+      RERANK_API_KEY: ${RERANK_API_KEY:-}
+      MEMORY_RERANK_TIMEOUT_SEC: ${MEMORY_RERANK_TIMEOUT_SEC:-3}
+      MEMORY_DUP_THRESHOLD: ${MEMORY_DUP_THRESHOLD:-0.88}
+      MEMORY_ALLOWED_NAMESPACES: ${MEMORY_ALLOWED_NAMESPACES:-}
+      MEMORY_SEED_NAMESPACES: ${MEMORY_SEED_NAMESPACES:-}
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - ${CANOPY_DATA:-${HOME}/canopy/data}/api:/api:ro
 
   ui:
     <<: *canopy

@@ -35,7 +35,7 @@ when a shipped definition and `compose.yaml` disagree, or a profiled service bel
 
 | Tier | Ships in | Maintained by | Example |
 |---|---|---|---|
-| `built-in` | This repo, with images we publish and CI tests | Canopy | `voice`, `agents`, `ui`, `google-workspace`, `search`, `storage`, `tunnel`, `tailnet` |
+| `built-in` | This repo, with images we publish and CI tests | Canopy | `voice`, `agents`, `ui`, `google-workspace`, `search`, `storage`, `memory`, `tunnel`, `tailnet` |
 | `suggested` | This repo as a documented recipe that pulls an **upstream** image | Upstream; we keep the recipe working | A Wyoming speech-to-text server; a Home Assistant wake-word satellite |
 | `local` | The deployment's own overlay, never this repo | The deployment | Anything specific to one install: its own models, proxies, agents |
 

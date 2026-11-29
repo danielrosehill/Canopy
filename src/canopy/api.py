@@ -6,6 +6,7 @@ identities, and is required in development mode too. See docs/design.md.
 from __future__ import annotations
 
 import hmac
+import json
 import os
 import re
 import secrets
@@ -30,6 +31,7 @@ from . import store
 from .control import Control, ControlError, write_secret
 from .embedder import Embedder, EmbedError
 from .lifecycle import LifecycleError, Manager, Registry
+from . import memory as mem
 from .resources import Resources
 from .storage import DEFAULT_EXPIRES, MAX_BYTES, Storage
 from .usercontext import ContextError, UserContext
@@ -81,7 +83,8 @@ class RequireToken(BaseHTTPMiddleware):
 
 def create_app(control: Control, token: str, embedder: Embedder | None = None,
                scheduler: sched.Scheduler | None = None, storage: Storage | None = None,
-               backups: Backups | None = None, context: UserContext | None = None) -> Starlette:
+               backups: Backups | None = None, context: UserContext | None = None,
+               memory: mem.Memories | None = None) -> Starlette:
     embedder = embedder or Embedder(primary="", fallback="")
     catalogue = httpx.AsyncClient(base_url=CATALOGUE_URL, timeout=60)   # shared: one pool, not one per request
 
@@ -195,6 +198,49 @@ def create_app(control: Control, token: str, embedder: Embedder | None = None,
         if not isinstance(doc, dict):
             raise ControlError(400, "the body must be a JSON object")
         return doc
+
+    def need_memory() -> mem.Memories:
+        if memory is None:
+            raise ControlError(503, "memory is off: add the `memory` component (COMPOSE_PROFILES)")
+        return memory
+
+    def int_param(request: Request, name: str, default: int) -> int:
+        try:
+            return int(request.query_params.get(name, default))
+        except ValueError:
+            raise ControlError(400, f"`{name}` is a whole number") from None
+
+    async def memory_stats(request: Request) -> JSONResponse:
+        return await run(request, need_memory().stats)
+
+    async def memory_namespaces(request: Request) -> JSONResponse:
+        return await run(request, need_memory().list_namespaces)
+
+    async def memory_list(request: Request) -> JSONResponse:
+        m = need_memory()
+        reply = await run_in_threadpool(m.list_memories, request.path_params["name"],
+                                        int_param(request, "limit", 100), int_param(request, "offset", 0))
+        if isinstance(reply, str):
+            raise ControlError(404, reply)
+        return JSONResponse(reply)
+
+    async def memory_export(request: Request) -> Response:
+        """The readable copy, one namespace or all: JSONL (the import format) or Markdown."""
+        m, q = need_memory(), request.query_params
+        fmt, ns = q.get("format", "jsonl"), q.get("namespace") or None
+        if fmt not in ("jsonl", "md"):
+            raise ControlError(400, "`format` is jsonl or md")
+        names = await run_in_threadpool(m.namespaces)
+        if ns is not None and ns not in names:
+            raise ControlError(404, f"no namespace {ns!r}")
+
+        def build() -> str:
+            if fmt == "md":
+                return "\n\n".join(m.markdown(n, names[n]) for n in ([ns] if ns else names))
+            return "".join(json.dumps(r, ensure_ascii=False) + "\n"
+                           for r in m.records(ns, q.get("embeddings") == "true"))
+        return Response(await run_in_threadpool(build),
+                        media_type="text/markdown" if fmt == "md" else "application/x-ndjson")
 
     def health(_: Request) -> JSONResponse:
         return JSONResponse({"ok": True})
@@ -403,6 +449,10 @@ def create_app(control: Control, token: str, embedder: Embedder | None = None,
         Route("/v1/backup", run_backup, methods=["POST"]),
         Route("/v1/backup/config", backup_config),
         Route("/v1/backup/plan", backup_plan),
+        Route("/v1/memory/stats", memory_stats),
+        Route("/v1/memory/namespaces", memory_namespaces),
+        Route("/v1/memory/namespaces/{name}/memories", memory_list),
+        Route("/v1/memory/export", memory_export),
         Route("/v1/context", context_list),
         Route("/v1/context/push", context_push, methods=["POST"]),
         Route("/v1/context/{kind}/{name}", context_read),
@@ -447,6 +497,16 @@ def model_lookup(db: store.Db):
     return provider_model
 
 
+def memory_store(db: store.Db, embedder: Embedder) -> mem.Memories:
+    """The operators' view of memory: the whole store, embedding in this process rather than over HTTP."""
+    model = os.environ.get("EMBED_MODEL", "bge-m3")
+
+    def embed(texts: list[str]) -> list:
+        data = embedder.embed(model, texts)["data"]
+        return [d["embedding"] for d in sorted(data, key=lambda d: d.get("index", 0))]
+    return mem.Memories(db, embed, model)
+
+
 def main() -> None:
     store.migrate()
     db, control, storage = store.Db(), Control(), Storage()
@@ -466,14 +526,19 @@ def main() -> None:
         print(f"context: {context.prepare()} at {context.root}", flush=True)
     except Exception as e:  # noqa: BLE001 - a bad remote must not stop the API
         print(f"context: not ready: {e}", flush=True)
+    embedder = Embedder(provider_model=model_lookup(db))
+    memory = memory_store(db, embedder) if mem.enabled() else None
+    memory_jobs = {"memory-embed": memory.embed_pending,
+                   "memory-export": lambda: memory.export(mem.EXPORT_DIR)} if memory else {}
     scheduler = sched.Scheduler(db, {"sync": jobs.sync, "sync-recent": jobs.sync_recent,
                                      "gateway-refresh": jobs.gateway_refresh, "embed": jobs.embed, "health": control.health_job,
                                      "tool-refresh": control.refresh_job,
-                                     **backups.actions(), **storage.actions(), **context.actions()})
+                                     **backups.actions(), **storage.actions(), **context.actions(),
+                                     **memory_jobs})
     control.extra_checks["jobs"] = scheduler.check
     # The jobs need the seed's tokens: wait for its first apply rather than a fixed delay alone.
     threading.Thread(target=scheduler.loop, args=(lambda: control.last_apply is not None,), daemon=True).start()
-    app = create_app(control, load_token(), Embedder(provider_model=model_lookup(db)), scheduler, storage, backups, context)
+    app = create_app(control, load_token(), embedder, scheduler, storage, backups, context, memory)
     uvicorn.run(app, host=os.environ.get("CANOPY_API_HOST", "0.0.0.0"), port=PORT, log_level="warning")
 
 

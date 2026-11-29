@@ -171,3 +171,42 @@ def test_the_policy_token_opens_only_policy_reads(monkeypatch):
     assert c.get("/v1/gateway/groups/voice/policy", headers=AUTH).status_code == 200
     assert c.get("/v1/status", headers=pol).status_code == 401
     assert c.put("/v1/gateway/groups/voice", headers=pol, json={}).status_code == 401
+
+
+class FakeMemories:
+    def stats(self):
+        return {"memories": 1, "unindexed": 0}
+
+    def list_namespaces(self):
+        return {"namespaces": [{"name": "notes", "description": "", "count": 1}]}
+
+    def namespaces(self):
+        return {"notes": ""}
+
+    def list_memories(self, namespace, limit, offset):
+        return {"namespace": namespace, "total": 1, "offset": offset, "memories": []} if namespace == "notes" \
+            else f"Unknown namespace {namespace!r}."
+
+    def records(self, namespace, embeddings):
+        yield {"id": "i", "namespace": "notes", "text": "A fact", "embedding_asked": embeddings}
+
+    def markdown(self, namespace, description):
+        return f"# {namespace}"
+
+
+def test_memory_routes_say_when_memory_is_off(client):
+    r = client.get("/v1/memory/stats", headers=AUTH)
+    assert r.status_code == 503 and "memory" in r.json()["error"]
+
+
+def test_memory_routes_for_operators():
+    c = TestClient(api.create_app(Stub(), "right", memory=FakeMemories()), raise_server_exceptions=False)
+    assert c.get("/v1/memory/stats", headers=AUTH).json()["memories"] == 1
+    assert c.get("/v1/memory/namespaces", headers=AUTH).json()["namespaces"][0]["name"] == "notes"
+    assert c.get("/v1/memory/namespaces/notes/memories?offset=2", headers=AUTH).json()["offset"] == 2
+    assert c.get("/v1/memory/namespaces/other/memories", headers=AUTH).status_code == 404
+    lines = c.get("/v1/memory/export?embeddings=true", headers=AUTH).text.splitlines()
+    assert len(lines) == 1 and '"embedding_asked": true' in lines[0]
+    assert c.get("/v1/memory/export?format=md&namespace=notes", headers=AUTH).text == "# notes"
+    assert c.get("/v1/memory/export?namespace=gone", headers=AUTH).status_code == 404
+    assert c.get("/v1/memory/export?format=csv", headers=AUTH).status_code == 400

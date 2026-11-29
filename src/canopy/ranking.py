@@ -93,12 +93,16 @@ def fuse(keywords: list[str], vectors: list[str], vector_weight: float = VECTOR_
 
 
 def rerank(query: str, candidates: list[dict], post=httpx.post, timeout: float | None = None,
-           scores: dict[str, float] | None = None) -> list[str]:
+           scores: dict[str, float] | None = None, documents: list[str] | None = None,
+           extra: dict | None = None) -> list[str]:
     """The candidates' ids, best first. Raises on any failure, and the caller keeps the fused
-    order. Sends the query and each candidate's name and description to the provider. Pass a dict
-    as `scores` to get each id's relevance score, where the provider gives one."""
-    docs = [f"{c['name']}: {c['description'] or ''}" for c in candidates]
-    r = post(f"{RERANK_URL}/rerank", json={"model": RERANK_MODEL, "query": query, "documents": docs},
+    order. Sends the query and each candidate's name and description to the provider, or `documents`
+    (one per candidate) when given. `extra` joins the request body. Pass a dict as `scores` to get
+    each id's relevance score, where the provider gives one."""
+    docs = documents if documents is not None else [f"{c['name']}: {c['description'] or ''}" for c in candidates]
+    if len(docs) != len(candidates):
+        raise ValueError(f"{len(docs)} documents for {len(candidates)} candidates")
+    r = post(f"{RERANK_URL}/rerank", json={"model": RERANK_MODEL, "query": query, "documents": docs, **(extra or {})},
              headers={"Authorization": f"Bearer {RERANK_KEY}"} if RERANK_KEY else {},
              timeout=RERANK_TIMEOUT if timeout is None else timeout)
     r.raise_for_status()

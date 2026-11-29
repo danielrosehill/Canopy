@@ -348,6 +348,14 @@ or plugin). A scoped instance serves only those three tools: `health`, `usage`, 
 `toolbox__call_tool` as the route, since "listed natively" refers to the main client group. Register the
 container as its own upstream and put it in that person's group only. Shared index, so no extra sync.
 
+## A restricted memory for a second user
+
+With the `memory` component, a second memory container from the same image and database, with
+`MEMORY_ALLOWED_NAMESPACES=<name>,<name>`, sees and writes only those namespaces. `create_namespace`
+refuses in it, and the maintenance tools (`describe_namespace`, `delete_namespace`, `merge_namespace`,
+`find_duplicates`) are not served. Register it as its own upstream and put it in that person's group only.
+The service definition is in [memory.md](memory.md#a-restricted-view).
+
 ## Ops notebook
 
 Keep a log of what you change: updates, maintenance, incidents and decisions, across the stack and the
