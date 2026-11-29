@@ -99,3 +99,12 @@ def test_settings_are_per_agent(tmp_path):
     assert ctx.model().id == "a/b"
     with pytest.raises(RuntimeError):
         ctx.canopy_tools()
+
+
+def test_canopy_url_is_per_group(tmp_path):
+    from canopy_agents.context import AgentContext
+    ctx = AgentContext(name="my-agent", root=tmp_path, data_dir=tmp_path,
+                       environ={"AGENTS_CANOPY_MCP_URL": "http://gateway:8080/v0/groups/{group}/mcp"})
+    assert ctx.canopy_url() == "http://gateway:8080/v0/groups/agent_my_agent/mcp"
+    ctx.environ["MY_AGENT_CANOPY_GROUP"] = "custom"
+    assert ctx.canopy_url().endswith("/groups/custom/mcp")

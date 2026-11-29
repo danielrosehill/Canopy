@@ -50,13 +50,25 @@ class AgentContext:
         base_url = self.environ.get("AGENTS_MODEL_BASE_URL") or DEFAULT_MODEL_BASE_URL
         return OpenRouter(id=model_id, api_key=api_key, base_url=base_url, **kwargs)
 
+    def canopy_group(self) -> str:
+        """The agent's gateway group: <NAME>_CANOPY_GROUP, else agent_<name> (hyphens become underscores)."""
+        return self.setting("CANOPY_GROUP") or "agent_" + self.name.replace("-", "_")
+
+    def canopy_url(self) -> str:
+        """<NAME>_CANOPY_MCP_URL, else AGENTS_CANOPY_MCP_URL with {group} replaced by the agent's group."""
+        url = self.setting("CANOPY_MCP_URL") or self.environ.get("AGENTS_CANOPY_MCP_URL")
+        if not url:
+            raise RuntimeError(f"agent {self.name}: set AGENTS_CANOPY_MCP_URL or {env_prefix(self.name)}_CANOPY_MCP_URL")
+        return url.replace("{group}", self.canopy_group())
+
     def canopy_tools(self, **kwargs: Any):
-        """Canopy's MCP endpoint with this agent's own token (<NAME>_CANOPY_TOKEN), so it sees only its group."""
+        """Canopy MCP for this agent's own group, so it sees only that group's tools.
+
+        Sends <NAME>_CANOPY_TOKEN as a bearer token when set (needed when the gateway requires auth).
+        """
         from agno.tools.mcp import MCPTools
 
-        url = self.environ.get("AGENTS_CANOPY_MCP_URL")
-        if not url:
-            raise RuntimeError("AGENTS_CANOPY_MCP_URL is not set")
-        token = self.require("CANOPY_TOKEN")
+        token = self.setting("CANOPY_TOKEN")
+        headers = {"Authorization": f"Bearer {token}"} if token else None
         kwargs.setdefault("timeout_seconds", 30)
-        return MCPTools(transport="streamable-http", url=url, headers={"Authorization": f"Bearer {token}"}, **kwargs)
+        return MCPTools(transport="streamable-http", url=self.canopy_url(), headers=headers, **kwargs)

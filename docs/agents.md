@@ -52,7 +52,7 @@ def router(ctx, agent):               # optional: mounted at /hooks/my-agent
 | `ctx.data_dir` | A writable folder for this agent only |
 | `ctx.setting("KEY")`, `ctx.require("KEY")` | `<NAME>_KEY` from the environment (`my-agent` reads `MY_AGENT_KEY`) |
 | `ctx.model(id=None)` | A chat model. The id is the argument, else `<NAME>_MODEL`, else `AGENTS_DEFAULT_MODEL`. The key is `<NAME>_MODEL_API_KEY`, else `AGENTS_MODEL_API_KEY` |
-| `ctx.canopy_tools()` | Canopy's MCP endpoint (`AGENTS_CANOPY_MCP_URL`), called with `<NAME>_CANOPY_TOKEN` |
+| `ctx.canopy_tools()` | Canopy MCP for the agent's own gateway group: `AGENTS_CANOPY_MCP_URL` with `{group}` replaced by `<NAME>_CANOPY_GROUP` (default `agent_<name>`), or `<NAME>_CANOPY_MCP_URL`. Sends `<NAME>_CANOPY_TOKEN` as a bearer token when set |
 | `ctx.db` | The runtime's agno database |
 
 Give each agent its own gateway group, with only the tools and memory namespaces it needs, and its own token
@@ -79,10 +79,10 @@ allows.
 
    ```
    AGENTS_SECURITY_KEY=<long random string>
-   AGENTS_CANOPY_MCP_URL=http://front:8070/mcp     # or any Canopy MCP endpoint the container can reach
+   AGENTS_CANOPY_MCP_URL=http://gateway:8080/v0/groups/{group}/mcp   # {group} = each agent's own group
    AGENTS_DEFAULT_MODEL=<provider/model>
    MY_AGENT_MODEL_API_KEY=...                      # one model key per agent keeps spend separate
-   MY_AGENT_CANOPY_TOKEN=...
+   MY_AGENT_CANOPY_TOKEN=...                       # if your gateway requires auth (enterprise mode)
    ```
 
    The container sees all of `secrets.env`. With an overlay, pass the names through in your
@@ -97,7 +97,7 @@ After you change an agent's code, pull its folder and restart the container (`do
 | Variable | Default | |
 |---|---|---|
 | `AGENTS_SECURITY_KEY` | none (required) | Bearer key for every route except `/health` |
-| `AGENTS_CANOPY_MCP_URL` | none | Canopy MCP endpoint for `ctx.canopy_tools()` |
+| `AGENTS_CANOPY_MCP_URL` | none | Canopy MCP URL for `ctx.canopy_tools()`; `{group}` becomes the agent's group |
 | `AGENTS_DEFAULT_MODEL` | none | Model id when an agent sets none |
 | `AGENTS_MODEL_BASE_URL` | `https://openrouter.ai/api/v1` | Any OpenAI-compatible endpoint |
 | `AGENTS_DB_URL` | SQLite in the state volume | `postgresql+psycopg://...` for Postgres |
