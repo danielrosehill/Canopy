@@ -1,9 +1,10 @@
 # Components
 
 Status (2026-11-29): step 1 built (definition files and `canopy components list`). The rest is design. Today the optional parts of the stack are compose
-MCP servers themselves (registry, start on call, idle stop) are designed in [MCP lifecycle](mcp-lifecycle.md).
 profiles (README, "Profiles"). This page promotes them to a first-class construct: a menu you can
 list, add and remove, with live resource use per component.
+
+MCP servers themselves (registry, start on call, idle stop) are designed in [MCP lifecycle](mcp-lifecycle.md).
 
 ## What a component is
 
