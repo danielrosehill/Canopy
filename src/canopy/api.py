@@ -10,6 +10,7 @@ import os
 import re
 import secrets
 import threading
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -28,7 +29,7 @@ from .backup import BackupError, Backups
 from . import store
 from .control import Control, ControlError, write_secret
 from .embedder import Embedder, EmbedError
-from .lifecycle import Registry
+from .lifecycle import LifecycleError, Manager, Registry
 from .resources import Resources
 from .storage import DEFAULT_EXPIRES, MAX_BYTES, Storage
 from .usercontext import ContextError, UserContext
@@ -38,6 +39,7 @@ PORT = int(os.environ.get("CANOPY_API_PORT", "8090"))
 
 
 POLICY_PATH = re.compile(r"/v1/gateway/groups/[^/]+/policy")
+ENSURE_PATH = re.compile(r"/v1/servers/[^/]+/ensure")
 
 CATALOGUE_URL = os.environ.get("CATALOGUE_URL", "http://catalogue:3000")
 
@@ -55,19 +57,24 @@ def load_token(api_dir: Path = API_DIR) -> str:
 
 class RequireToken(BaseHTTPMiddleware):
     """The API token opens every route. CANOPY_POLICY_TOKEN, if set, opens only the read-only
-    group policy routes, for a client that enforces confirmation and should hold nothing more."""
+    group policy routes, for a client that enforces confirmation and should hold nothing more.
+    CANOPY_LIFECYCLE_TOKEN, if set, opens only `POST /v1/servers/{name}/ensure`: the front door holds it to
+    start a stopped server before a call (docs/mcp-lifecycle.md)."""
 
-    def __init__(self, app, token: str, policy_token: str = ""):
+    def __init__(self, app, token: str, policy_token: str = "", lifecycle_token: str = ""):
         super().__init__(app)
         self.token = token.encode()
         self.policy_token = policy_token.encode()
+        self.lifecycle_token = lifecycle_token.encode()
 
     async def dispatch(self, request: Request, call_next):
         if request.url.path != "/health":
             given = request.headers.get("authorization", "").removeprefix("Bearer ").strip().encode()
             policy = (self.policy_token and request.method == "GET" and POLICY_PATH.fullmatch(request.url.path)
                       and hmac.compare_digest(given, self.policy_token))
-            if not policy and not hmac.compare_digest(given, self.token):
+            ensure = (self.lifecycle_token and request.method == "POST" and ENSURE_PATH.fullmatch(request.url.path)
+                      and hmac.compare_digest(given, self.lifecycle_token))
+            if not policy and not ensure and not hmac.compare_digest(given, self.token):
                 return JSONResponse({"error": "missing or wrong API token"}, status_code=401)
         return await call_next(request)
 
@@ -203,9 +210,25 @@ def create_app(control: Control, token: str, embedder: Embedder | None = None,
         if control.registry is None:
             raise ControlError(503, "the registry is not set up")
         try:
-            return JSONResponse(control.registry())
+            report = control.registry()
         except httpx.ConnectError as e:
             raise ControlError(503, f"no Docker socket proxy (component `resources`): {e}") from None
+        if control.manager is not None:
+            control.manager.annotate(report["servers"])
+        return JSONResponse(report)
+
+    def lifecycle(action: str):
+        def handler(request: Request) -> JSONResponse:
+            if control.manager is None:
+                raise ControlError(503, "the lifecycle manager is not set up")
+            name = request.path_params["name"]
+            try:
+                return JSONResponse(getattr(control.manager, action)(name))
+            except LifecycleError as e:
+                raise ControlError(e.status, str(e)) from None
+            except httpx.ConnectError as e:
+                raise ControlError(503, f"no Docker proxy (components `resources` and `lifecycle`): {e}") from None
+        return handler
 
     def list_groups(_: Request) -> JSONResponse:
         return JSONResponse(control.gateway().groups())
@@ -339,6 +362,9 @@ def create_app(control: Control, token: str, embedder: Embedder | None = None,
         Route("/health", health),
         Route("/v1/status", status),
         Route("/v1/servers", registry),
+        Route("/v1/servers/{name}/ensure", lifecycle("ensure_up"), methods=["POST"]),
+        Route("/v1/servers/{name}/start", lifecycle("start"), methods=["POST"]),
+        Route("/v1/servers/{name}/stop", lifecycle("stop"), methods=["POST"]),
         Route("/v1/gateway/servers", list_servers),
         Route("/v1/gateway/servers", add_server, methods=["POST"]),
         Route("/v1/gateway/servers/{name}", remove_server, methods=["DELETE"]),
@@ -385,7 +411,32 @@ def create_app(control: Control, token: str, embedder: Embedder | None = None,
     ], exception_handlers={ControlError: control_error, BackupError: backup_error, ContextError: context_error, httpx.HTTPError: gateway_error,
                            Exception: unexpected},
        middleware=[Middleware(RequireToken, token=token,
-                              policy_token=os.environ.get("CANOPY_POLICY_TOKEN", ""))], lifespan=lifespan)
+                              policy_token=os.environ.get("CANOPY_POLICY_TOKEN", ""),
+                              lifecycle_token=os.environ.get("CANOPY_LIFECYCLE_TOKEN", ""))], lifespan=lifespan)
+
+
+DOCKER_CONTROL_URL = os.environ.get("CANOPY_DOCKER_CONTROL_URL", "http://docker-control:2375")
+REAP_EVERY = float(os.environ.get("CANOPY_REAP_EVERY_SEC", "60"))
+
+
+def docker_control_post(path: str) -> None:
+    """Start or stop, through the proxy that allows only those (component `lifecycle`). 304: already so."""
+    r = httpx.post(DOCKER_CONTROL_URL + path, timeout=30)
+    if r.status_code not in (204, 304):
+        raise LifecycleError(502, f"Docker refused {path}: {r.status_code} {r.text[:200]}")
+
+
+def reaper(manager: Manager) -> None:
+    """Stop idle on_demand servers. Quiet when the proxies are off: nothing is owned then."""
+    while True:
+        time.sleep(REAP_EVERY)
+        try:
+            for name in manager.reap():
+                print(f"lifecycle: stopped {name} (idle)", flush=True)
+        except httpx.ConnectError:
+            pass
+        except Exception as e:  # noqa: BLE001 - the reaper must keep running
+            print(f"lifecycle: reap failed: {e!r}", flush=True)
 
 
 def model_lookup(db: store.Db):
@@ -406,6 +457,9 @@ def main() -> None:
     control.resources = resources.report
     control.registry = Registry(lambda: control.effective_config()["servers"], resources.docker_get,
                                 resources.project).report
+    control.manager = Manager(lambda: control.effective_config()["servers"], resources.docker_get,
+                              docker_control_post, resources.project, expand=control.expanded)
+    threading.Thread(target=reaper, args=(control.manager,), daemon=True).start()
     jobs = sched.CatalogueJobs(db, control._tool_text)
     context = UserContext(on_change=lambda: jobs.reindex_user_context())
     try:

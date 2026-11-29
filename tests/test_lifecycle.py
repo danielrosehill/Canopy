@@ -118,3 +118,178 @@ def test_registry_report_reads_every_project(monkeypatch):
     assert out["servers"][1]["owned"] is False and "invalid" in out["servers"][1]["why_not"]
     no_kind = lc.ownership({"name": "k", "runtime": {"service": "x"}}, containers, "stack")
     assert no_kind["owned"] is False and no_kind["kind"] is None
+
+
+# --- step 2: the manager --------------------------------------------------------------------
+
+import asyncio  # noqa: E402
+
+import httpx  # noqa: E402
+import pytest  # noqa: E402
+
+from canopy.front import Front  # noqa: E402
+from canopy.hub import HubError  # noqa: E402
+
+
+class FakeDocker:
+    """Containers by service; start and stop flip State. `starts_after` polls before Running."""
+
+    def __init__(self, *containers, starts_after: int = 0, health: str | None = None):
+        self.c = {c["Id"]: c for c in containers}
+        self.posts: list[str] = []
+        self.starts_after, self.health, self.polls = starts_after, health, 0
+
+    def get(self, path: str):
+        if path == "/containers/json?all=1":
+            return list(self.c.values())
+        cid = path.split("/")[2]
+        c = self.c[cid]
+        running = c["State"] == "running"
+        if running and self.starts_after:
+            self.polls += 1
+            running = self.polls > self.starts_after
+        state = {"Running": running, "Status": c["State"]}
+        if self.health:
+            state["Health"] = {"Status": self.health}
+        return {"State": state}
+
+    def post(self, path: str):
+        self.posts.append(path)
+        cid, action = path.split("/")[2], path.split("/")[3].split("?")[0]
+        self.c[cid]["State"] = "running" if action == "start" else "exited"
+
+
+def manager(docker: FakeDocker, servers: list[dict], now: list[float] | None = None, reachable=lambda u: True):
+    now = now or [1000.0]
+    return lc.Manager(lambda: servers, docker.get, docker.post, lambda: "home", reachable=reachable,
+                      clock=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s))
+
+
+ON_DEMAND = entry("w", kind="container", service="weather-mcp", lifecycle="on_demand", idle_minutes=15,
+                  start_timeout_sec=5)
+
+
+@pytest.fixture(autouse=True)
+def _no_instance(monkeypatch):
+    monkeypatch.delenv("CANOPY_INSTANCE", raising=False)
+
+
+def test_ensure_up_starts_an_owned_stopped_server():
+    d = FakeDocker(ctr("weather-mcp", owned_labels("w"), state="exited"))
+    out = manager(d, [ON_DEMAND]).ensure_up("w")
+    assert out["started"] is True and d.posts == ["/containers/weather-mcp/start"]
+
+
+def test_ensure_up_leaves_a_running_server_alone():
+    d = FakeDocker(ctr("weather-mcp", owned_labels("w")))
+    out = manager(d, [ON_DEMAND]).ensure_up("w")
+    assert out == {"name": "w", "managed": True, "started": False, "state": "running"} and d.posts == []
+
+
+def test_ensure_up_never_touches_what_it_does_not_own():
+    d = FakeDocker(ctr("weather-mcp", state="exited"))            # no labels
+    out = manager(d, [ON_DEMAND]).ensure_up("w")
+    assert out["managed"] is False and "labels" in out["why_not"] and d.posts == []
+    assert manager(d, [ON_DEMAND]).ensure_up("nobody")["managed"] is False
+
+
+def test_manual_is_reported_never_started():
+    manual = entry("w", kind="container", service="weather-mcp", lifecycle="manual")
+    d = FakeDocker(ctr("weather-mcp", owned_labels("w"), state="exited"))
+    assert manager(d, [manual]).ensure_up("w")["started"] is False and d.posts == []
+
+
+def test_start_and_stop_by_hand_refuse_what_is_not_owned():
+    d = FakeDocker(ctr("weather-mcp", owned_labels("w", instance="other"), state="exited"))
+    m = manager(d, [ON_DEMAND])
+    for action in (m.start, m.stop):
+        with pytest.raises(lc.LifecycleError) as e:
+            action("w")
+        assert e.value.status == 409
+    assert d.posts == []
+
+
+def test_start_waits_for_health_and_the_port():
+    d = FakeDocker(ctr("weather-mcp", owned_labels("w"), state="exited"), starts_after=3)
+    out = manager(d, [ON_DEMAND]).start("w")
+    assert out["started"] and out["seconds"] >= 1.5
+
+
+def test_a_start_that_never_gets_healthy_times_out():
+    d = FakeDocker(ctr("weather-mcp", owned_labels("w"), state="exited"), health="starting")
+    with pytest.raises(lc.LifecycleError) as e:
+        manager(d, [ON_DEMAND]).ensure_up("w")
+    assert e.value.status == 504 and "did not start within 5s" in str(e.value)
+
+
+def test_reap_stops_only_idle_owned_on_demand_servers():
+    always = entry("a", kind="container", service="always-mcp")
+    other = entry("o", kind="container", service="other-mcp", lifecycle="on_demand")
+    d = FakeDocker(ctr("weather-mcp", owned_labels("w")), ctr("always-mcp", owned_labels("a")),
+                   ctr("other-mcp"))                                            # not owned
+    now = [1000.0]
+    m = manager(d, [ON_DEMAND, always, other], now)
+    assert m.reap() == []                       # first sight starts the idle clock
+    now[0] += 10 * 60
+    m.ensure_up("w")                            # a call resets it
+    now[0] += 14 * 60
+    assert m.reap() == []
+    now[0] += 2 * 60
+    assert m.reap() == ["w"] and d.posts == ["/containers/weather-mcp/stop?t=10"]
+
+
+# --- the narrow token and the front door ----------------------------------------------------------
+
+def test_the_lifecycle_token_opens_only_ensure(monkeypatch):
+    from starlette.applications import Starlette
+    from starlette.middleware import Middleware
+    from starlette.responses import JSONResponse
+    from starlette.routing import Route
+    from starlette.testclient import TestClient
+
+    from canopy.api import RequireToken
+
+    def ok(_):
+        return JSONResponse({"ok": True})
+    app = Starlette(routes=[Route("/v1/servers/{name}/ensure", ok, methods=["POST"]),
+                            Route("/v1/servers/{name}/stop", ok, methods=["POST"]), Route("/v1/status", ok)],
+                    middleware=[Middleware(RequireToken, token="admin", lifecycle_token="life")])
+    c = TestClient(app)
+    life = {"Authorization": "Bearer life"}
+    assert c.post("/v1/servers/w/ensure", headers=life).status_code == 200
+    assert c.post("/v1/servers/w/stop", headers=life).status_code == 401
+    assert c.get("/v1/status", headers=life).status_code == 401
+    assert c.post("/v1/servers/w/stop", headers={"Authorization": "Bearer admin"}).status_code == 200
+
+
+def front_with(handler) -> tuple[Front, list[str]]:
+    seen = []
+
+    def wrapped(request):
+        seen.append(request.url.path)
+        return handler(request)
+    f = Front.__new__(Front)
+    f.api = httpx.AsyncClient(base_url="http://api", transport=httpx.MockTransport(wrapped),
+                              headers={"Authorization": "Bearer life"})
+    f.unmanaged = {}
+    return f, seen
+
+
+def test_front_asks_before_a_call_and_remembers_unmanaged_servers():
+    f, seen = front_with(lambda r: httpx.Response(200, json={"name": "x", "managed": False}))
+    asyncio.run(f._ensure_up("x"))
+    asyncio.run(f._ensure_up("x"))
+    assert seen == ["/v1/servers/x/ensure"]
+
+
+def test_front_stops_a_call_whose_server_did_not_start():
+    f, _ = front_with(lambda r: httpx.Response(504, json={"error": "w did not start within 5s"}))
+    with pytest.raises(HubError, match="did not start"):
+        asyncio.run(f._ensure_up("w"))
+
+
+def test_front_goes_ahead_when_the_api_is_away():
+    def down(request):
+        raise httpx.ConnectError("refused")
+    f, _ = front_with(down)
+    asyncio.run(f._ensure_up("w"))   # no error: the call proceeds as before

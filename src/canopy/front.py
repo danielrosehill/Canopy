@@ -19,7 +19,8 @@ Run: `python -m canopy.front`. Settings: CANOPY_CONFIG (servers.json, marketplac
 FRONT_SERVERS (the hub's server list, default CANOPY_CONFIG/servers.json; a file with one `"transparent": true`
 entry fronts an existing gateway, docs/connect/saas-and-web-clients.md), CANOPY_TOKEN_DIR (profile-<name>.token),
 CATALOGUE_URL, FRONT_HOST, FRONT_PORT, FRONT_REFRESH_SEC (re-list every server this often, default 300, 0 off:
-a gateway's group can change under a transparent upstream without telling it).
+a gateway's group can change under a transparent upstream without telling it). With CANOPY_API_URL and
+CANOPY_LIFECYCLE_TOKEN set, each call_tool first asks the API to make sure its server is up (docs/mcp-lifecycle.md).
 """
 from __future__ import annotations
 
@@ -49,6 +50,9 @@ CONFIG = Path(os.environ.get("CANOPY_CONFIG", "/config"))
 TOKEN_DIR = Path(os.environ.get("CANOPY_TOKEN_DIR", "/tokens"))
 CATALOGUE_URL = os.environ.get("CATALOGUE_URL", "http://catalogue:3000")
 REFRESH_SEC = float(os.environ.get("FRONT_REFRESH_SEC", "300"))
+API_URL = os.environ.get("CANOPY_API_URL", "")
+LIFECYCLE_TOKEN = os.environ.get("CANOPY_LIFECYCLE_TOKEN", "")
+UNMANAGED_TTL = 300   # a server the API does not manage is not asked about again for this long
 CALL = "call_tool"
 SKILL_METHODS = ("skills/list", "skills/get")
 PROFILE_KEY = "canopy.profile"
@@ -115,9 +119,14 @@ def _is_skill_call(msg) -> bool:
 
 class Front:
     def __init__(self, hub: Hub, spaces: Spaces, tokens: dict[str, str], catalogue_url: str = CATALOGUE_URL,
-                 catalogue_transport: httpx.AsyncBaseTransport | None = None):
+                 catalogue_transport: httpx.AsyncBaseTransport | None = None, api_url: str = API_URL,
+                 lifecycle_token: str = LIFECYCLE_TOKEN, api_transport: httpx.AsyncBaseTransport | None = None):
         self.hub, self.spaces, self.tokens = hub, spaces, tokens
         self.catalogue = httpx.AsyncClient(base_url=catalogue_url, timeout=60, transport=catalogue_transport)
+        self.api = (httpx.AsyncClient(base_url=api_url, timeout=150, transport=api_transport,
+                                      headers={"Authorization": f"Bearer {lifecycle_token}"})
+                    if api_url and lifecycle_token else None)
+        self.unmanaged: dict[str, float] = {}
         self.server = _Server("canopy", instructions=INSTRUCTIONS)
         self.server.list_tools()(self._list_tools)
         # The extension requires the resources capability. Skill files need not be in resources/list.
@@ -183,12 +192,34 @@ class Front:
             if name == CALL:
                 if not isinstance(arguments.get("name"), str) or not arguments.get("name"):
                     raise HubError("call_tool needs `name`, the `<server>__<tool>` to call, and `arguments`")
+                if allow is None or allow(arguments["name"]):   # never start a server for a call it cannot make
+                    await self._ensure_up(arguments["name"].partition("__")[0])
                 return await self.hub.call(arguments.get("name", ""), arguments.get("arguments"), allow=allow,
                                            account=arguments.get("account"), accounts=profile.accounts_for,
                                            default=profile.default_account)
             raise HubError(f"unknown tool {name!r}")
         except HubError as e:
             return types.CallToolResult(content=_text(f"error: {e}"), isError=True)
+
+    async def _ensure_up(self, server: str) -> None:
+        """Ask the API to start `server` if it is an owned, stopped on_demand server. A server it does not
+        manage, or an API that does not answer, lets the call go ahead as before; a start that times out
+        stops it with a clear error."""
+        if self.api is None or not server or self.unmanaged.get(server, 0) > time.monotonic():
+            return
+        try:
+            r = await self.api.post(f"/v1/servers/{server}/ensure")
+        except httpx.HTTPError as e:
+            log.warning("lifecycle: ensure %s: %r", server, e)
+            return
+        if r.status_code == 504:
+            raise HubError(f"{server} did not start: {r.json().get('error', '')}")
+        if r.is_success and r.json().get("managed") is False:
+            self.unmanaged[server] = time.monotonic() + UNMANAGED_TTL
+        elif r.is_success and r.json().get("started"):
+            log.info("lifecycle: started %s in %ss", server, r.json().get("seconds"))
+        elif not r.is_success:
+            log.warning("lifecycle: ensure %s: %s %s", server, r.status_code, r.text[:200])
 
     async def _relist(self) -> None:
         """Re-list every server now and then, reconnecting any that are down."""

@@ -478,6 +478,7 @@ class Control:
         self.extra_checks: dict[str, Callable[[], dict]] = {}   # parts /v1/status reports, set by `api`
         self.resources: Callable[[], dict] | None = None        # resource use for /v1/status, set by `api`
         self.registry: Callable[[], dict] | None = None         # GET /v1/servers (lifecycle), set by `api`
+        self.manager = None                                     # lifecycle.Manager, set by `api`
         self._mcp = gw.McpClient(f"{gw.GATEWAY_URL}/mcp", timeout=10, name="canopy-status")
         self._gateway: tuple[str, Gateway] | None = None   # one client per admin token, not one per call
         self._gateway_lock = threading.Lock()
@@ -579,6 +580,8 @@ class Control:
                     was_off = {t["name"] for t in g.tools(name) if t.get("enabled") is False}
                 except httpx.HTTPError:
                     pass
+            if not builtin and not self._up_for_registration(name, failures):
+                continue
             for attempt in range(20 if builtin else 1):   # built-ins may still be starting
                 try:
                     g.register(server)
@@ -839,6 +842,27 @@ class Control:
 
     # --- single changes ------------------------------------------------------------
 
+    def expanded(self, server: dict) -> dict:
+        """A server with ${VAR}s filled in, for the lifecycle manager's reachability check."""
+        try:
+            return expand(server, self.env)
+        except KeyError:
+            return server
+
+    def _up_for_registration(self, name: str, failures: list[str]) -> bool:
+        """Registering makes the gateway connect and list tools, so a stopped on_demand server is started
+        first. A server Canopy does not manage is left as it is. False when it would not start."""
+        if self.manager is None:
+            return True
+        try:
+            self.manager.ensure_up(name)
+            return True
+        except Exception as e:  # noqa: BLE001 - LifecycleError, or the proxies being off
+            if getattr(e, "status", None) == 504:
+                failures.append(f"{name}: {e}")
+                return False
+            return True
+
     def add_server(self, raw: dict, replace: bool = False) -> dict:
         name = check_name(raw.get("name"))
         if name in BUILTIN_NAMES:
@@ -851,6 +875,9 @@ class Control:
             g = self.gateway()
             if name in g.server_names() and not replace:
                 raise ControlError(409, f"{name} is already registered; set replace to overwrite it")
+            failures: list[str] = []
+            if not self._up_for_registration(name, failures):
+                raise ControlError(504, failures[0])
             try:
                 g.register(server)
             except RuntimeError as e:

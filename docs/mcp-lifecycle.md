@@ -1,9 +1,28 @@
 # MCP servers: registry and lifecycle
 
-Status (2026-11-29): step 1 built: `runtime` blocks are validated (`canopy validate`, `apply`), never sent to the
-gateway and never cause a re-registration; `GET /v1/servers` and `canopy servers list|check` report ownership,
-read-only, through the `resources` component's Docker proxy. Steps 2-4 are design. It sits next to [components](components.md), which manages
-Canopy's own optional parts. This page covers the MCP servers an instance fronts.
+Status (2026-11-29): steps 1-3 built, behind two optional components. `resources` (read-only Docker proxy)
+gives the registry and ownership report; `lifecycle` (a second proxy that allows only start and stop) gives the
+manager, start on call from the front door, and the idle reaper. Step 4 (defaults) is not built: `on_demand` is
+opt-in per server.
+
+## Switching it on
+
+1. `COMPOSE_PROFILES=...,resources,lifecycle`, and `CANOPY_LIFECYCLE_TOKEN` (any long random string) in
+   `secrets.env`. The API and the front door both read it.
+2. For each server to manage: a `runtime` block in its `servers.json` entry, and the two labels on its container,
+   in the compose file that defines it (then recreate it once):
+
+   ```yaml
+   services:
+     weather-mcp:
+       labels:
+         canopy.instance: canopy        # CANOPY_INSTANCE, default the compose project name
+         canopy.server: weather         # the servers.json entry's name
+   ```
+3. `canopy apply`, then `canopy servers check`: every `on_demand` server should be owned.
+
+`canopy servers list` shows each server's state, last call and last cold start. `canopy servers start|stop NAME`
+act by hand.
 
 ## Why
 
@@ -67,17 +86,24 @@ reported, never stopped.
 
 It runs in the control API service, which already owns the instance's other operations.
 
-- **Start on call.** When the front door's `call_tool` names a server that is down, it asks the manager to
-  `ensure_up(name)`. The manager starts the container (or process), waits for health and an MCP `initialize`,
+- **Start on call.** Before each `call_tool`, the front door asks the API to `ensure_up` the tool's server
+  (`POST /v1/servers/{name}/ensure`, with `CANOPY_LIFECYCLE_TOKEN`, which opens nothing else). A server the API
+  doesn't manage is remembered for 5 minutes and not asked about again; an API that doesn't answer lets the call
+  through as before. The manager starts the container (or process), waits for health and an MCP `initialize`,
   then the call goes ahead. Concurrent calls wait on the same start. If `start_timeout_sec` passes, the call fails
   with a clear "server did not start" error.
-- **Stop when idle.** A reaper checks every minute. A server with `on_demand` and no call for `idle_minutes` is
-  stopped. The last-call time comes from the front door's call records ([observability](#4-observability)).
-- **Refresh on start.** After a start, the server's tool list is compared with the index. A change triggers a
+- **Stop when idle.** A reaper in the API checks every minute (`CANOPY_REAP_EVERY_SEC`). A server with `on_demand`
+  and no call for `idle_minutes` is stopped. Idle time counts from the last ensure, or from when the manager first
+  saw it up. It is kept in memory, so an API restart restarts every idle clock: a server stays up a little longer,
+  never shorter.
+- **Registering.** The gateway connects to a server to list its tools when it is registered, so `apply` and
+  `add-server` start a stopped `on_demand` server first.
+- **Refresh on start (not built).** After a start, the server's tool list is compared with the index. A change triggers a
   re-index, so search never lags behind a server that was updated while it was stopped.
-- **Docker access.** The manager reaches Docker through a socket proxy that allows only container list, inspect,
-  start and stop, not create, exec or the raw socket. The proxy can't filter by label, so the ownership rule is
-  enforced in the manager and covered by tests.
+- **Docker access.** Two proxies, each on its own internal network that only the API joins: `docker-proxy` reads
+  (containers, info) and `docker-control` allows only `start` and `stop`. Neither allows create, exec or the raw
+  socket. They can't filter by label, so the ownership rule is enforced in the manager, re-checked before every
+  start and stop, and covered by tests.
 
 ### What stays `always`
 

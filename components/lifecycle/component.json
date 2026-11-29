@@ -1,0 +1,20 @@
+{
+  "name": "lifecycle",
+  "summary": "MCP server lifecycle: start owned servers on call, stop them when idle",
+  "tier": "built-in",
+  "profile": "lifecycle",
+  "services": [
+    "docker-control"
+  ],
+  "needs": {
+    "secrets": [
+      "CANOPY_LIFECYCLE_TOKEN"
+    ],
+    "components": [
+      "resources"
+    ]
+  },
+  "ram_estimate_mb": 20,
+  "tested": false,
+  "docs": "docs/mcp-lifecycle.md"
+}

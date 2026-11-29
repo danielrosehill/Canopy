@@ -214,6 +214,7 @@ Then hand the id to your agent with `/skill <id>` from the Canopy connector:
 | `google-workspace` | [Federated Google Workspace](docs/federation.md): one server, a profile per account | No | Piloted |
 | `voice` | [Voice front end](docs/voice.md) on Pipecat: a tool group per speaker, confirmation in code | No | Yes |
 | `agents` | [Agents](docs/agents.md) on Agno AgentOS: webhook and scheduled agents, each a mounted module with its own tool group | No | Yes |
+| `lifecycle` | [MCP lifecycle](docs/mcp-lifecycle.md): start owned servers on call, stop them when idle. Needs `resources` and `CANOPY_LIFECYCLE_TOKEN` | No | Not yet |
 | `resources` | Read-only Docker socket proxy: memory and CPU per component in `GET /v1/status` ([components](docs/components.md#resource-use)) | No | Not yet |
 
 Each profile is a [component](docs/components.md): `canopy components` lists them with their state, RAM estimate and missing secrets.

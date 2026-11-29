@@ -115,7 +115,9 @@ services:
   api:
     <<: *canopy
     command: ["python", "-m", "canopy.api"]
-    networks: [canopy, docker-read]   # docker-read: the read-only Docker proxy (component `resources`)
+    # docker-read: the read-only Docker proxy (component `resources`); docker-control: start and stop only
+    # (component `lifecycle`)
+    networks: [canopy, docker-read, docker-control]
     healthcheck:
       <<: *mcp-health
       # /health, not a TCP connect: the port opens before the app can answer.
@@ -124,6 +126,8 @@ services:
       <<: [*canopy-env, *canopy-db]
       CANOPY_API_TOKEN: ${CANOPY_API_TOKEN:-}
       CANOPY_POLICY_TOKEN: ${CANOPY_POLICY_TOKEN:-}
+      CANOPY_LIFECYCLE_TOKEN: ${CANOPY_LIFECYCLE_TOKEN:-}   # opens only POST /v1/servers/{name}/ensure
+      CANOPY_INSTANCE: ${CANOPY_INSTANCE:-}                 # the canopy.instance label value; default: project
       EMBED_PROVIDER: ${EMBED_PROVIDER:-}
       EMBED_FALLBACK: ${EMBED_FALLBACK:-}
       EMBED_QUERY_PROVIDER: ${EMBED_QUERY_PROVIDER:-}
@@ -223,6 +227,9 @@ services:
       CANOPY_TOKEN_DIR: /tokens
       CATALOGUE_URL: http://catalogue:3000
       FRONT_SERVERS: ${FRONT_SERVERS:-}
+      # Start a stopped on_demand server before a call (docs/mcp-lifecycle.md). Unset: calls go straight through.
+      CANOPY_API_URL: ${CANOPY_FRONT_API_URL:-http://api:8090}
+      CANOPY_LIFECYCLE_TOKEN: ${CANOPY_LIFECYCLE_TOKEN:-}
       HUB_CALL_TIMEOUT: ${HUB_CALL_TIMEOUT:-120}
     ports:
       - "${CANOPY_FRONT_BIND:-127.0.0.1}:${CANOPY_FRONT_PORT:-8070}:8070"
@@ -437,7 +444,23 @@ services:
     restart: unless-stopped
     networks: [docker-read]
 
+  # Start and stop only, for the MCP lifecycle manager (docs/mcp-lifecycle.md). No reads, no create, no exec:
+  # the manager reads through docker-proxy and checks ownership labels before every start or stop.
+  docker-control:
+    logging: *logging
+    image: tecnativa/docker-socket-proxy:3.4
+    profiles: [lifecycle]
+    environment:
+      ALLOW_START: 1
+      ALLOW_STOP: 1
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    restart: unless-stopped
+    networks: [docker-control]
+
 networks:
   canopy:
   docker-read:
+    internal: true
+  docker-control:
     internal: true

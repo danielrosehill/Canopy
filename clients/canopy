@@ -16,6 +16,7 @@
     canopy servers list [--json]    the MCP server registry: kind, lifecycle, state, and whether Canopy owns each
     canopy servers check [--json]   runtime problems, labelled containers no entry names, on_demand servers not owned.
                                     Exit 1 when it finds something
+    canopy servers start|stop NAME  by hand; refuses a server Canopy does not own (component lifecycle)
     canopy hubs                     the remote hubs, their direct URLs, and any loop or hairpin
     canopy add-server FILE [--replace]    FILE is JSON, or - for stdin
     canopy remove-server NAME
@@ -1146,6 +1147,8 @@ def main() -> int:
         return components(args)
     if cmd == "servers" and args[:1] and args[0] in ("list", "check"):
         return registry(args)
+    if cmd == "servers" and len(args) == 2 and args[0] in ("start", "stop"):
+        return show("POST", f"/v1/servers/{args[1]}/{args[0]}")
     if cmd in ("servers", "groups", "tools", "hubs"):
         return show("GET", f"/v1/gateway/{cmd}")
     if cmd == "add-server" and args:
