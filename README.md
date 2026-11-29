@@ -217,6 +217,7 @@ Then hand the id to your agent with `/skill <id>` from the Canopy connector:
 | `lifecycle` | [MCP lifecycle](docs/mcp-lifecycle.md): start owned servers on call, stop them when idle. Needs `resources` and `CANOPY_LIFECYCLE_TOKEN` | No | Yes |
 | `memory` | [Memory](docs/memory.md): namespaced memories for agents, hybrid recall over Postgres with pgvector, MCP and API | No | CI only |
 | `resources` | Read-only Docker socket proxy: memory and CPU per component in `GET /v1/status` ([components](docs/components.md#resource-use)) | No | Yes |
+| `guard` | [Guard](docs/guard.md): read-only checkouts, local hooks and CI checks that keep contributors' private terms and user data out of this repo. No containers: on in maintainer mode | No | CI only |
 
 Each profile is a [component](docs/components.md): `canopy components` lists them with their state, RAM estimate and missing secrets.
 
@@ -236,11 +237,16 @@ The default `canopy-agent` identity can reach every upstream through the toolbox
 a gateway allow-list or `TOOLS_GROUP`. A marketplace you add is content your agents will read and
 follow, so add only sources you trust.
 
+A checkout that runs Canopy is read-only unless you contribute from it: see [Guard](docs/guard.md) for
+maintainer mode and the checks that keep private data out of this public repo, and
+[docs/security.md](docs/security.md) for what to do if some gets in.
+
 ## Design notes
 
 - [Overview](docs/overview.md): what Canopy is and why it is shaped this way, with diagrams
 - [Network diagrams](docs/diagrams/README.md): the posters for both templates, and how to rebuild and print them
 - [User manual](docs/manual.md): connecting a client, and how finding skills works
+- [Guard](docs/guard.md): the data diode for contributors, and [security](docs/security.md): the leak playbook
 - [API reference](docs/api.md): every route
 - [Voice](docs/voice.md): the voice front end, one tool group per speaker
 - [Agents](docs/agents.md): webhook and scheduled agents on Agno AgentOS

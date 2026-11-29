@@ -1,0 +1,15 @@
+{
+  "name": "guard",
+  "summary": "Contributor guard: read-only checkouts, local hooks and CI checks that keep private terms and user data out of the repo",
+  "tier": "built-in",
+  "profile": null,
+  "switch": "maintainer",
+  "services": [],
+  "needs": {
+    "secrets": [],
+    "components": []
+  },
+  "ram_estimate_mb": 0,
+  "tested": false,
+  "docs": "docs/guard.md"
+}

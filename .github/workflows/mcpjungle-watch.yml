@@ -18,6 +18,8 @@ permissions:
 
 jobs:
   watch:
+    # Opens bump PRs where development happens (the development workspace), not in the published repo.
+    if: github.repository == 'danielrosehill/Canopy-Dev'
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}

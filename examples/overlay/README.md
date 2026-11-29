@@ -11,6 +11,7 @@ compose.override.yaml       your own services, on top of Canopy's compose.yaml
 settings.env.example        copy to settings.env: settings that are not secret. Committed
 env.sh.example              copy to env.sh: prints secrets from a secrets manager. Committed, no values
 secrets.env.example         copy to secrets.env on one machine, if you have no secrets manager. Never committed
+guard/terms.txt.example     copy to guard/terms.txt if you contribute to Canopy: your private terms (docs/guard.md)
 ```
 
 ## Make it a private repo

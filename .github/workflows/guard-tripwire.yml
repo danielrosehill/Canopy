@@ -1,0 +1,49 @@
+# The guard's tripwire (docs/guard.md): every day, the whole tree and full history (added lines, commit
+# messages, file names) against the decrypted term lists and the data-shape rules. A hit opens or updates
+# the issue "guard: possible private data", which gives commit, path and list number only, never content.
+name: guard-tripwire
+
+on:
+  schedule:
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  tripwire:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: sudo apt-get install -y -qq age >/dev/null
+      - name: Scan the tree and history
+        id: scan
+        env:
+          GUARD_AGE_KEY: ${{ secrets.GUARD_AGE_KEY }}
+        run: |
+          set +e
+          python3 guard/guard.py tripwire --markdown > "$RUNNER_TEMP/body.md"
+          code=$?
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          [ "$code" -le 1 ] || exit "$code"
+          grep -E '^(Commits scanned|\*\*Could not)' "$RUNNER_TEMP/body.md" || true
+      - name: Open or update the issue
+        if: steps.scan.outputs.code == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: "guard: possible private data"
+        run: |
+          n=$(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "in:title \"$TITLE\"" \
+                --json number,title --jq "[.[] | select(.title == env.TITLE)][0].number // empty")
+          if [ -n "$n" ]; then
+            gh issue edit "$n" -R "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/body.md"
+            echo "updated issue #$n"
+          else
+            gh issue create -R "$GITHUB_REPOSITORY" --title "$TITLE" --body-file "$RUNNER_TEMP/body.md"
+          fi
+          exit 1

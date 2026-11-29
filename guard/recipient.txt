@@ -1,0 +1,9 @@
+# The repo's public age key: the recipient `canopy guard encrypt-terms` encrypts each contributor's
+# term list to (docs/guard.md#the-repo-key). One recipient per line; lines not starting with age1 are
+# ignored. Placeholder: no key yet, so encrypt-terms refuses until the repo owner adds one.
+#
+# The repo owner, once:
+#   age-keygen -o guard-key.txt                      # prints "Public key: age1..."
+#   put that age1... line below, in a pull request
+#   gh secret set GUARD_AGE_KEY < guard-key.txt      # the private key, an Actions secret
+#   keep guard-key.txt in a password manager, then delete the local copy

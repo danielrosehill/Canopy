@@ -62,7 +62,7 @@ jobs:
 
   image:
     needs: [test, contract, backup, storage, secrets]
-    if: github.event_name == 'push'
+    if: github.repository == 'danielrosehill/Canopy' && (github.event_name == 'push')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -128,7 +128,7 @@ jobs:
   # that only touches docs, tests or plugins makes none: the plugins are served from main, not from a release.
   tag:
     needs: image
-    if: github.event_name == 'push'
+    if: github.repository == 'danielrosehill/Canopy' && (github.event_name == 'push')
     runs-on: ubuntu-latest
     concurrency: { group: release, cancel-in-progress: false }
     permissions:
@@ -165,7 +165,7 @@ jobs:
 
   release:
     needs: tag
-    if: needs.tag.outputs.tag != ''
+    if: github.repository == 'danielrosehill/Canopy' && (needs.tag.outputs.tag != '')
     permissions:
       contents: read
       packages: write

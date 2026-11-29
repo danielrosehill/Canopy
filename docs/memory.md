@@ -50,6 +50,7 @@ That turns on the operator routes and the default jobs. With a `jobs.json` of yo
 | `MEMORY_SEED_NAMESPACES` | empty | `name=description;name=description`, created on start |
 | `RERANK_MODEL`, `RERANK_API_KEY` | empty | The catalogue's hosted reranker; empty means no rerank, and no memory text leaves the host for it |
 | `MEMORY_RERANK_TIMEOUT_SEC` | `3` | Past this, `recall` keeps the fused order and says `degraded` |
+| `MEMORY_HNSW_EF_SEARCH` | `200` | `SET LOCAL hnsw.ef_search` for `recall`'s vector half and the restatement check. pgvector's default of 40 drops true neighbours: on a store of about 14,000 memories, a record an exact scan ranked 8th was missing at 40 and found at 100. Higher is more exact and slower |
 
 ## Tools
 

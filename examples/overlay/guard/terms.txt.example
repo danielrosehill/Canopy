@@ -1,0 +1,10 @@
+# Your private terms: copy to guard/terms.txt in your overlay (or $CANOPY_AGENT_DATA/guard/terms.txt).
+# Never commit the copy to Canopy. One case-insensitive extended regular expression per line; # comments.
+# These are made-up examples: replace them with your own names, hosts and addresses.
+Sam Okafor
+\bokafor\b
+Kestrel Locks
+Briar Lane
+kestrel-nas(\.local)?
+192\.0\.2\.[0-9]+
+sam\.okafor@example\.org

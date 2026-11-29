@@ -1,0 +1,3 @@
+#!/bin/sh
+# Canopy guard (docs/guard.md). Set by `canopy maintainer on` as core.hooksPath.
+exec python3 "$(dirname "$0")/../guard.py" pre-push "$@"

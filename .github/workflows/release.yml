@@ -17,6 +17,8 @@ on:
 
 jobs:
   images:
+    # Releases come only from the public repo: Canopy-Dev is the private workspace (2026-11-29).
+    if: github.repository == 'danielrosehill/Canopy'
     runs-on: ubuntu-latest
     permissions:
       packages: write

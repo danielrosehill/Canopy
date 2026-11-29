@@ -122,7 +122,10 @@ database. Only a record whose hash changed is embedded again.
 **Search** fuses two rankings, with vectors weighted 3:1 over keywords. A record with no vector yet ranks on
 its keyword position at full weight, so 3:1 cannot bury it:
 
-- Vectors: exact pgvector search. At this size no approximate index is needed.
+- Vectors: exact pgvector search. At this size no approximate index is needed. `catalogue.records` has no
+  HNSW index (checked 2026-11-29: none in `src/canopy/migrations/`), so `hnsw.ef_search` does not apply to
+  it. If one is ever added, set `SET LOCAL hnsw.ef_search` per query as memory does (below): pgvector's
+  default of 40 drops true neighbours.
 - Keywords: BM25 on Tantivy, embedded in the catalogue, in RAM, with field weights and stemming. A sync
   changes only the records that differ. See "Keyword engine", below: the first tables here were measured
   on the plain Python index it replaced.
@@ -358,7 +361,9 @@ the API for operators (`/v1/memory/stats`, `/namespaces`, `/export`). Setup, too
   second `uuid` column: nothing had served the table, so no bigint id was ever handed out, and one id per
   row keeps the tools, the export and the import on the same key. An imported store keeps its ids.
 - **Hybrid recall, as the catalogue does it.** Vector top 50 (pgvector HNSW, `hnsw.iterative_scan` so a
-  namespace filter does not starve the result) and full-text top 50 (generated `tsvector` with the `simple`
+  namespace filter does not starve the result, and `hnsw.ef_search` raised from pgvector's 40 to
+  `MEMORY_HNSW_EF_SEARCH`, default 200: at 40, on a store of about 14,000 memories, a record an exact scan
+  ranked 8th was missing, and at 100 it was found) and full-text top 50 (generated `tsvector` with the `simple`
   config, since memories are in more than one language; any of the query's words), fused by `ranking.fuse`
   (vectors 3:1), the same text collapsed to one hit with `also_in`, then the top 30 reranked by
   `ranking.rerank` on their text. `min_score` applies to the vector half only: a keyword match is kept for

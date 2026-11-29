@@ -100,6 +100,26 @@ def test_update_moves_to_the_newest_release_of_the_major(stack):
     assert not any(step[0] == "docker" for step in stack["ran"])
 
 
+def test_update_takes_the_tag_from_the_core_image_not_a_component(stack):
+    """Component images sort before the core one and are not refs of this repo: `agents-v1` used to be
+    taken as the tag, and the checkout of it failed."""
+    stack["images"] = {"danielrosehill/canopy:agents-v1": "a", "danielrosehill/canopy:voice-v1": "v",
+                       "danielrosehill/canopy:cli-v1": "c", "danielrosehill/canopy:v1": "old"}
+    assert cli.update() == 0
+    assert ("git", "checkout", "-q", "--detach", "v1.01") in stack["ran"]
+
+
+def test_core_tag():
+    names = ["canopy:agents-v1", "canopy:voice-v1.05", "canopy:cli-main", "registry.example:5000/canopy:v1.05"]
+    assert cli.core_tag(names) == "v1.05"
+    assert cli.core_tag(["canopy:agents-v1", "canopy:main"]) == "main"
+    assert cli.core_tag(["canopy:agents-0123abc", "canopy:0123abcdef"]) == "0123abcdef"
+    assert cli.core_tag(["canopy:v1", "canopy:agents-v1"], api="canopy:v2") == "v2"   # the api service first
+    assert cli.core_tag(["canopy:v1"], api="canopy:custom") == "v1"   # an api tag that is not a release
+    with pytest.raises(SystemExit, match="cannot tell the release"):
+        cli.core_tag(["canopy:agents-v1", "canopy:cli-v1"])
+
+
 def test_update_goes_back_when_the_new_version_is_unhealthy(stack):
     stack["healthy"] = [True, False, True]
     assert cli.update() == 1
