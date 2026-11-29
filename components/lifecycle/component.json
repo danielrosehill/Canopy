@@ -16,6 +16,6 @@
     ]
   },
   "ram_estimate_mb": 20,
-  "tested": false,
+  "tested": true,
   "docs": "docs/mcp-lifecycle.md"
 }

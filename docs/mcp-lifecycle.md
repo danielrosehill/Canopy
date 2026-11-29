@@ -5,6 +5,13 @@ gives the registry and ownership report; `lifecycle` (a second proxy that allows
 waker) gives the manager, start on call from any client, and the idle reaper. Step 4 (defaults) is not built: `on_demand` is
 opt-in per server.
 
+Verified live on 2026-11-29, six servers `on_demand`: a stopped server called straight through the gateway (a
+coding agent) and through the front door started and answered (1.2 s end to end); cold starts took 0.7-1.2 s;
+all six stopped 15 minutes after their last call, and nothing woke them in between (neither the gateway nor the
+front door's periodic re-list touches upstreams). Two things learned: the start/stop proxy needs `POST=1` before
+its `ALLOW_*` rules apply, and readiness is "running, not unhealthy, port answers", because a healthcheck with a
+long interval and no start period reports `starting` for that whole interval.
+
 ## Switching it on
 
 1. `COMPOSE_PROFILES=...,resources,lifecycle`, and `CANOPY_LIFECYCLE_TOKEN` (any long random string) in
