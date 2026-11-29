@@ -11,6 +11,6 @@
     "components": []
   },
   "ram_estimate_mb": 20,
-  "tested": false,
+  "tested": true,
   "docs": "docs/components.md"
 }
