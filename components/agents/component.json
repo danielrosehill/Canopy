@@ -1,0 +1,18 @@
+{
+  "name": "agents",
+  "summary": "Webhook and scheduled agents on Agno AgentOS, each a mounted module with its own tool group",
+  "tier": "built-in",
+  "profile": "agents",
+  "services": [
+    "agents"
+  ],
+  "needs": {
+    "secrets": [
+      "AGENTS_SECURITY_KEY"
+    ],
+    "components": []
+  },
+  "ram_estimate_mb": 250,
+  "tested": true,
+  "docs": "docs/agents.md"
+}

@@ -274,6 +274,42 @@ services:
       api:
         condition: service_healthy
 
+  # Agents (docs/agents.md): Agno AgentOS, with each agent a module mounted from CANOPY_AGENTS_DIR.
+  agents:
+    logging: *logging
+    image: danielrosehill/canopy:agents-${CANOPY_TAG:-v1}
+    build:
+      context: .
+      dockerfile: agents/Dockerfile
+    profiles: [agents]
+    restart: unless-stopped
+    networks: [canopy]
+    env_file:
+      - path: ${CANOPY_AGENT_DATA:-${HOME}/canopy/agent-data}/secrets.env
+        required: false
+    environment:
+      OS_SECURITY_KEY: ${AGENTS_SECURITY_KEY:-}
+      AGENTS_CANOPY_MCP_URL: ${AGENTS_CANOPY_MCP_URL:-}
+      AGENTS_DEFAULT_MODEL: ${AGENTS_DEFAULT_MODEL:-}
+      AGENTS_MODEL_BASE_URL: ${AGENTS_MODEL_BASE_URL:-}
+      AGENTS_DB_URL: ${AGENTS_DB_URL:-}
+      AGENTS_TRACING: ${AGENTS_TRACING:-}
+      AGENTS_SCHEDULER: ${AGENTS_SCHEDULER:-}
+    ports:
+      - "${CANOPY_AGENTS_BIND:-127.0.0.1}:${CANOPY_AGENTS_PORT:-8798}:8798"
+    volumes:
+      - ${CANOPY_AGENTS_DIR:-${CANOPY_DATA:-${HOME}/canopy/data}/agents}:/agents:ro
+      - ${CANOPY_DATA:-${HOME}/canopy/data}/agents-state:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8798/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 20s
+    depends_on:
+      api:
+        condition: service_healthy
+
   # Google Workspace, federated (docs/federation.md): one server for every account in the
   # `google-workspace` entry's profiles. It trusts only the signer beside it, which signs each
   # profile's identity onto the gateway's requests. Sign-in callbacks: 127.0.0.1:CANOPY_GWS_OAUTH_PORT.

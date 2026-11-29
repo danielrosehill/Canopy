@@ -213,6 +213,7 @@ Then hand the id to your agent with `/skill <id>` from the Canopy connector:
 | `tailnet` | Tailscale sidecar | No | Not yet |
 | `google-workspace` | [Federated Google Workspace](docs/federation.md): one server, a profile per account | No | Piloted |
 | `voice` | [Voice front end](docs/voice.md) on Pipecat: a tool group per speaker, confirmation in code | No | Yes |
+| `agents` | [Agents](docs/agents.md) on Agno AgentOS: webhook and scheduled agents, each a mounted module with its own tool group | No | Yes |
 | `resources` | Read-only Docker socket proxy: memory and CPU per component in `GET /v1/status` ([components](docs/components.md#resource-use)) | No | Not yet |
 
 Each profile is a [component](docs/components.md): `canopy components` lists them with their state, RAM estimate and missing secrets.
@@ -240,6 +241,7 @@ follow, so add only sources you trust.
 - [User manual](docs/manual.md): connecting a client, and how finding skills works
 - [API reference](docs/api.md): every route
 - [Voice](docs/voice.md): the voice front end, one tool group per speaker
+- [Agents](docs/agents.md): webhook and scheduled agents on Agno AgentOS
 - [Federated upstreams](docs/federation.md): one server for many accounts, a profile per account
 - [Hubs](docs/hubs.md): home and remote gateways, how they relate, and the anti-hairpin rules
 - [Architecture](docs/architecture.md): how the stack fits together

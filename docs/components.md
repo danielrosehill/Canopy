@@ -94,7 +94,9 @@ Switch on the `resources` component (`COMPOSE_PROFILES=...,resources`). `GET /v1
 
 The UI will show the same data as a pane (step 5).
 
-## Planned built-in: `agents`
+## Built-in: `agents`
+
+Built 2026-11-29: see [Agents](agents.md). The design notes below still hold.
 
 Webhook and scheduled agents on [Agno AgentOS](https://github.com/agno-agi/agno) (Apache-2.0), as its
 own container:
@@ -109,5 +111,5 @@ own container:
 1. Definition files for the existing profiles, plus `canopy components list`.
 2. `resources` in `/v1/status`.
 3. `add` / `remove`.
-4. The `agents` component.
+4. The `agents` component (built).
 5. The UI pane.
