@@ -78,9 +78,9 @@ def test_memory_history_drops_old_samples_and_gone_containers():
     assert list(hist) == ["a"] and hist["a"]["samples"] == [[200, 2]]
 
 
-def container(name, image="", project="", aliases=(), ports=None, mode="bridge", labels=None, cid=None, cmd=None):
+def container(name, image="", project="", aliases=(), ports=None, mode="bridge", labels=None, cid=None, cmd=None, health=None):
     return {"Id": cid or name, "Name": "/" + name,
-            "Config": {"Image": image, "Hostname": cid or name, "Cmd": cmd,
+            "Config": {"Image": image, "Hostname": cid or name, "Cmd": cmd, "Healthcheck": {"Test": health},
                        "Labels": {"com.docker.compose.project": project, **(labels or {})}},
             "HostConfig": {"NetworkMode": mode},
             "NetworkSettings": {"Networks": {"n": {"Aliases": list(aliases)}},
@@ -89,6 +89,7 @@ def container(name, image="", project="", aliases=(), ports=None, mode="bridge",
 
 def test_orphan_containers():
     ups = servers() + [{"name": "lan", "transport": "streamable_http", "url": "http://192.168.1.5:8838/mcp"},
+           {"name": "jabra", "transport": "streamable_http", "url": "http://192.168.1.5:8840/mcp"},
                        {"name": "off", "transport": "streamable_http", "url": "http://off-mcp:3000/mcp", "enabled": False}]
     cs = [container("web-mcp"),                                             # reached by name
           container("stale-mcp"),                                           # nobody
@@ -97,6 +98,7 @@ def test_orphan_containers():
           container("quiet-mcp", labels={"canopy.watchdog.ignore": "true"}),
           container("jellyfin"),                                            # not an MCP server
           container("phone-mcp", mode="host", cmd=["--listen", "10.1.1.1:8838"]),   # host network, by port
+          container("jabra-mcp", mode="host", health=["CMD", "curl", "http://10.1.1.1:8840/healthz"]),
           container("browser", cid="b1", aliases=["web-mcp-2"]),
           container("browser-mcp", mode="container:b1")]                    # shares a reached peer's network
     ups.append({"name": "b", "transport": "streamable_http", "url": "http://web-mcp-2:8931/mcp"})

@@ -78,8 +78,8 @@ series. The last report is `$CANOPY_DATA/watchdog/last.json`, and cron runs log 
 
 A container that is meant to run with no upstream, such as an MCP server only a hosted client reaches through a
 tunnel, takes the label `canopy.watchdog.ignore=true`. Containers in Canopy's own compose project are never
-flagged as orphans. A container on the host network has no port map, so the ports in its command line and
-environment are what count; one that shares another's network (`network_mode: service:x`) answers to that one's
+flagged as orphans. A container on the host network has no port map, so the ports in its command line,
+environment and healthcheck are what count; one that shares another's network (`network_mode: service:x`) answers to that one's
 names. Killing an orphan is safe, since no server owns it, and so is killing a stuck stateless call: the gateway starts a
 fresh process for the next one.
 

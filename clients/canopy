@@ -716,7 +716,7 @@ def orphan_containers(containers: list[dict], servers: list[dict], own_project: 
     canopy.mcp=true) that no enabled upstream reaches, by a container name, network alias, hostname or
     published port. canopy.watchdog.ignore=true leaves one out, such as a server only a hosted client uses.
     A container that shares another's network (network_mode: service:x) answers to that one's names; one
-    on the host network has no port map, so the ports in its command line and environment count."""
+    on the host network has no port map, so the ports in its command line, environment and healthcheck count."""
     reach = [url_host_port(s.get("url") or "") for s in servers
              if s.get("url") and s.get("enabled", True) is not False]
     hosts = {h for h, _ in reach}
@@ -735,7 +735,8 @@ def orphan_containers(containers: list[dict], servers: list[dict], own_project: 
         out = set()
         if (c.get("HostConfig") or {}).get("NetworkMode") == "host":   # no port map: read the launch line
             conf = c.get("Config") or {}
-            line = " ".join((conf.get("Entrypoint") or []) + (conf.get("Cmd") or []) + (conf.get("Env") or []))
+            line = " ".join((conf.get("Entrypoint") or []) + (conf.get("Cmd") or []) + (conf.get("Env") or [])
+                            + ((conf.get("Healthcheck") or {}).get("Test") or []))
             out.update(int(m) for m in re.findall(r"(?:[:=]|--port[ =])(\d{2,5})\b", line))
         for binds in ((c.get("NetworkSettings") or {}).get("Ports") or {}).values():
             out.update(int(b["HostPort"]) for b in binds or [] if b.get("HostPort", "").isdigit())
