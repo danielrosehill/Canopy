@@ -1,0 +1,19 @@
+{
+  "name": "voice",
+  "summary": "Voice front end for tool groups, on Pipecat",
+  "tier": "built-in",
+  "profile": "voice",
+  "services": [
+    "voice"
+  ],
+  "needs": {
+    "secrets": [
+      "ANTHROPIC_API_KEY",
+      "CANOPY_POLICY_TOKEN"
+    ],
+    "components": []
+  },
+  "ram_estimate_mb": 150,
+  "tested": true,
+  "docs": "docs/voice.md"
+}

@@ -1,0 +1,21 @@
+{
+  "name": "google-workspace",
+  "summary": "Federated Google Workspace: one server, a profile per account",
+  "tier": "built-in",
+  "profile": "google-workspace",
+  "services": [
+    "google-workspace",
+    "google-workspace-signer"
+  ],
+  "needs": {
+    "secrets": [
+      "GOOGLE_OAUTH_CLIENT_ID",
+      "GOOGLE_OAUTH_CLIENT_SECRET",
+      "CANOPY_SIGNER_TOKEN"
+    ],
+    "components": []
+  },
+  "ram_estimate_mb": 260,
+  "tested": false,
+  "docs": "docs/federation.md"
+}

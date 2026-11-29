@@ -1,0 +1,16 @@
+{
+  "name": "storage",
+  "summary": "Garage: S3-compatible staging for `canopy stage`",
+  "tier": "built-in",
+  "profile": "storage",
+  "services": [
+    "storage"
+  ],
+  "needs": {
+    "secrets": [],
+    "components": []
+  },
+  "ram_estimate_mb": 50,
+  "tested": true,
+  "docs": "README.md"
+}

@@ -1,27 +1,32 @@
 # Components
 
-Status: **design, not built** (2026-11-29). Today the optional parts of the stack are compose
+Status (2026-11-29): step 1 built (definition files and `canopy components list`). The rest is design. Today the optional parts of the stack are compose
 profiles (README, "Profiles"). This page promotes them to a first-class construct: a menu you can
 list, add and remove, with live resource use per component.
 
 ## What a component is
 
-A named, optional set of containers with a definition file:
+A named, optional set of containers with a definition file. It is JSON, because the CLI uses the
+Python standard library only:
 
-```yaml
-# components/<name>/component.yaml
-name: voice
-summary: Voice front end for Canopy tool groups (Pipecat)
-tier: built-in            # built-in | suggested | local
-profile: voice            # compose profile it switches on
-services: [voice]
-needs:
-  secrets: [VOICE_DEVICE_TOKENS]
-  components: []          # other components this one depends on
-ram_estimate_mb: 150
-tested: true              # covered by CI
-docs: docs/voice.md
+```json
+// components/<name>/component.json
+{
+  "name": "voice",
+  "summary": "Voice front end for tool groups, on Pipecat",
+  "tier": "built-in",
+  "profile": "voice",
+  "services": ["voice"],
+  "needs": {"secrets": ["ANTHROPIC_API_KEY", "CANOPY_POLICY_TOKEN"], "components": []},
+  "ram_estimate_mb": 150,
+  "tested": true,
+  "docs": "docs/voice.md"
+}
 ```
+
+`profile` is the compose profile it switches on (`null` for `core`, which is always on). `needs.secrets`
+are names only, checked for a value in the env files compose reads. `tests/test_components.py` fails CI
+when a shipped definition and `compose.yaml` disagree, or a profiled service belongs to no component.
 
 ## Tiers
 
@@ -39,13 +44,13 @@ Rules:
 - Built-in and suggested components never carry defaults that point at a real service, and never
   carry keys. Secrets are named in `needs.secrets`. Their values live in the deployment's secrets
   file or secret manager.
-- An overlay registers `local` components in the same format, under `overlay/components/`. They show
+- An overlay registers `local` components in the same format, under `components/<name>/component.json` in the agent data or overlay. They show
   in the menu and in resource use like any other component.
 
 ## CLI
 
 ```
-canopy components list              # name, tier, on/off, tested, RAM estimate vs actual
+canopy components list [--json]     # name, tier, on/off, tested, RAM estimate, missing secrets (built)
 canopy components add <name>        # check needs, switch the profile on, bring the services up
 canopy components remove <name>     # stop its services and switch the profile off (data is kept)
 ```

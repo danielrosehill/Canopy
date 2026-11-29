@@ -1,0 +1,16 @@
+{
+  "name": "ui",
+  "summary": "Web UI",
+  "tier": "built-in",
+  "profile": "ui",
+  "services": [
+    "ui"
+  ],
+  "needs": {
+    "secrets": [],
+    "components": []
+  },
+  "ram_estimate_mb": 100,
+  "tested": true,
+  "docs": "README.md"
+}

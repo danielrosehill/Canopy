@@ -1,0 +1,16 @@
+{
+  "name": "front",
+  "summary": "Front door: one MCP endpoint per profile for hosted clients",
+  "tier": "built-in",
+  "profile": "front",
+  "services": [
+    "front"
+  ],
+  "needs": {
+    "secrets": [],
+    "components": []
+  },
+  "ram_estimate_mb": 100,
+  "tested": false,
+  "docs": "docs/spaces.md"
+}

@@ -1,0 +1,18 @@
+{
+  "name": "tunnel",
+  "summary": "Cloudflare Tunnel",
+  "tier": "built-in",
+  "profile": "tunnel",
+  "services": [
+    "tunnel"
+  ],
+  "needs": {
+    "secrets": [
+      "TUNNEL_TOKEN"
+    ],
+    "components": []
+  },
+  "ram_estimate_mb": 30,
+  "tested": false,
+  "docs": "README.md"
+}

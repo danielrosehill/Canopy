@@ -11,6 +11,7 @@
                                     --fix kills orphan and stuck children. Exit 1 when it finds something
     canopy watchdog on [MINUTES] [--fix] | off | status    run it from cron (default every 30 minutes)
     canopy status                   health of every component
+    canopy components [list] [--json]    the optional parts: tier, on or off, tested, RAM estimate, missing secrets
     canopy servers | groups | tools list what the gateway has
     canopy hubs                     the remote hubs, their direct URLs, and any loop or hairpin
     canopy add-server FILE [--replace]    FILE is JSON, or - for stdin
@@ -1006,6 +1007,71 @@ def load_json(path: str) -> dict:
     return json.load(sys.stdin if path == "-" else open(path))
 
 
+TIERS = ("built-in", "suggested", "local")
+
+
+def compose_settings() -> dict[str, str]:
+    """What compose sees: the env files in compose_args' order (later wins), then the process environment."""
+    p = places()
+    merged: dict[str, str] = {}
+    for env_file in (REPO / ".env", p.source / "settings.env", p.state / "secrets.env"):
+        merged.update(read_env_file(env_file))
+    return {**merged, **{k: v for k, v in os.environ.items() if v}}
+
+
+def load_components() -> list[dict]:
+    """Built-in and suggested components from this checkout, local ones from the agent data (or overlay).
+    A local component may not reuse a shipped name, and may only be tier local."""
+    found: dict[str, dict] = {}
+    for root, local in ((REPO / "components", False), (places().source / "components", True)):
+        for f in sorted(root.glob("*/component.json")) if root.is_dir() else []:
+            try:
+                c = json.loads(f.read_text())
+            except ValueError as e:
+                sys.exit(f"{f}: {e}")
+            name = c.get("name") or f.parent.name
+            tier = c.get("tier", "local" if local else "built-in")
+            if tier not in TIERS:
+                sys.exit(f"{f}: tier must be one of {', '.join(TIERS)}")
+            if local and tier != "local":
+                sys.exit(f"{f}: a component in agent data must be tier local")
+            if local and name in found:
+                sys.exit(f"{f}: {name} is already a shipped component")
+            found[name] = {**c, "name": name, "tier": tier, "path": str(f.parent)}
+    return list(found.values())
+
+
+def component_rows() -> list[dict]:
+    env = compose_settings()
+    profiles = {s.strip() for s in env.get("COMPOSE_PROFILES", "").split(",") if s.strip()}
+    rows = []
+    for c in load_components():
+        profile = c.get("profile")
+        missing = [s for s in c.get("needs", {}).get("secrets", []) if not env.get(s)]
+        rows.append({"name": c["name"], "tier": c["tier"], "on": profile is None or profile in profiles,
+                     "profile": profile, "tested": bool(c.get("tested")),
+                     "ram_estimate_mb": c.get("ram_estimate_mb"), "missing_secrets": missing,
+                     "summary": c.get("summary", "")})
+    return rows
+
+
+def components(args: list[str]) -> int:
+    action = next((a for a in args if not a.startswith("-")), "list")
+    if action != "list":
+        sys.exit("usage: canopy components [list] [--json]")
+    rows = component_rows()
+    if "--json" in args:
+        print(json.dumps(rows, indent=2))
+        return 0
+    print(f"{'NAME':18} {'TIER':10} {'ON':4} {'TESTED':7} {'RAM~MB':>7}  MISSING")
+    for r in rows:
+        print(f"{r['name']:18} {r['tier']:10} {'yes' if r['on'] else 'no':4} {'yes' if r['tested'] else 'no':7} "
+              f"{r['ram_estimate_mb'] or '':>7}  {', '.join(r['missing_secrets'])}")
+    on = sum(r["ram_estimate_mb"] or 0 for r in rows if r["on"])
+    print(f"\nestimated RAM for what is on: {on} MB")
+    return 0
+
+
 def main() -> int:
     argv = sys.argv[1:]
     if argv[:1] == ["--no-hooks"]:
@@ -1050,6 +1116,8 @@ def main() -> int:
         return run(args)
     if cmd == "status":
         return status()
+    if cmd == "components":
+        return components(args)
     if cmd in ("servers", "groups", "tools", "hubs"):
         return show("GET", f"/v1/gateway/{cmd}")
     if cmd == "add-server" and args:

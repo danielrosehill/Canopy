@@ -1,0 +1,17 @@
+{
+  "name": "search",
+  "summary": "Ollama with bge-m3 for local embeddings",
+  "tier": "built-in",
+  "profile": "search",
+  "services": [
+    "ollama",
+    "ollama-pull"
+  ],
+  "needs": {
+    "secrets": [],
+    "components": []
+  },
+  "ram_estimate_mb": 2000,
+  "tested": false,
+  "docs": "README.md"
+}

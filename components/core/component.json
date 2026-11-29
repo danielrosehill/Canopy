@@ -1,0 +1,22 @@
+{
+  "name": "core",
+  "summary": "Gateway, Postgres, catalogue, toolbox, API, seed and cli. Always on",
+  "tier": "built-in",
+  "profile": null,
+  "services": [
+    "db",
+    "gateway",
+    "catalogue",
+    "toolbox",
+    "api",
+    "seed",
+    "cli"
+  ],
+  "needs": {
+    "secrets": [],
+    "components": []
+  },
+  "ram_estimate_mb": 700,
+  "tested": true,
+  "docs": "README.md"
+}
