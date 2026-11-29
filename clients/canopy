@@ -409,6 +409,8 @@ def mark_user_install() -> bool:
     """A checkout not in maintainer mode cannot push: a push URL that is not one, no credential helper,
     and a pre-push hook that refuses. What it had before is kept in canopy.saved*, for maintainer mode.
     True if this changed anything."""
+    if os.environ.get("CANOPY_GUARD_NO_MARK") == "1":   # the test suite, which runs from a real checkout
+        return False
     gd = git_dir()
     if gd is None or maintainer_mode():
         return False

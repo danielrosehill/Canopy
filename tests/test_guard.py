@@ -38,7 +38,7 @@ def isolated_git(tmp_path, monkeypatch):
     for k, v in (("GIT_AUTHOR_NAME", "Test"), ("GIT_AUTHOR_EMAIL", "test@example.org"),
                  ("GIT_COMMITTER_NAME", "Test"), ("GIT_COMMITTER_EMAIL", "test@example.org")):
         monkeypatch.setenv(k, v)
-    for k in ("CANOPY_GUARD_TERMS", "GUARD_AGE_KEY", "CANOPY_OVERLAY", "CANOPY_IN_CLI"):
+    for k in ("CANOPY_GUARD_NO_MARK", "CANOPY_GUARD_TERMS", "GUARD_AGE_KEY", "CANOPY_OVERLAY", "CANOPY_IN_CLI"):
         monkeypatch.delenv(k, raising=False)
 
 
