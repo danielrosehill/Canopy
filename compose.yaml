@@ -225,6 +225,10 @@ services:
       HUB_CALL_TIMEOUT: ${HUB_CALL_TIMEOUT:-120}
     ports:
       - "${CANOPY_FRONT_BIND:-127.0.0.1}:${CANOPY_FRONT_PORT:-8070}:8070"
+      # Optional second address: the host's tailnet IP, so your own devices reach the front door from anywhere
+      # without going out to a public ingress and back. Port defaults to 8070 once the address is set. Unset, this
+      # line only takes a random loopback port, which nothing uses.
+      - "${CANOPY_FRONT_TAILNET_BIND:-127.0.0.1}:${CANOPY_FRONT_TAILNET_PORT:-${CANOPY_FRONT_TAILNET_BIND:+8070}}:8070"
     volumes:
       - ${CANOPY_AGENT_DATA:-${HOME}/canopy/agent-data}/config:/config:ro
       - ${CANOPY_DATA:-${HOME}/canopy/data}/front-tokens:/tokens

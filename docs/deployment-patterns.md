@@ -44,6 +44,11 @@ nothing public to attack, and the right default for your own machines.
 Either run Tailscale on the host and set `CANOPY_BIND` to its tailnet address, or use the `tailnet`
 profile. The profile gives Canopy its own tailnet identity, and needs `TS_AUTHKEY`.
 
+The front door can listen on the LAN (for the ingress) and on the tailnet at once: set `CANOPY_FRONT_BIND` to the
+LAN address and `CANOPY_FRONT_TAILNET_BIND` to the host's tailnet address. Your devices then use the tailnet URL at
+home and away, with no hairpin through the public ingress, and hosted clients use the ingress. Both land on the same
+front door, profiles and logs.
+
 Devices that cannot join the tailnet, and hosted clients, need pattern 3 or 4.
 
 ## 3. Cloudflare Tunnel with Access service tokens

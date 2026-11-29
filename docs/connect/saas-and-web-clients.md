@@ -35,7 +35,8 @@ Neither ChatGPT nor claude.ai calls `skills/list` itself (November 2026); they r
 `read`, which work on any client.
 
 1. Start it: `docker compose --profile front up -d front`. It listens on `${CANOPY_FRONT_BIND}:${CANOPY_FRONT_PORT}`
-   (default `127.0.0.1:8070`); bind it to the address your ingress reaches.
+   (default `127.0.0.1:8070`); bind it to the address your ingress reaches. `CANOPY_FRONT_TAILNET_BIND` adds the
+   host's tailnet address for your own devices ([deployment patterns](../deployment-patterns.md)).
 2. Its token is `data/front-tokens/profile-<name>.token`, made on first start (`default` with no `spaces.json`,
    which sees everything). Profiles and scope: [spaces](../spaces.md).
 3. Until the hub replaces the gateway, front the gateway you already run: set `FRONT_SERVERS` to a file with one
