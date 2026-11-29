@@ -214,6 +214,8 @@ Then hand the id to your agent with `/skill <id>` from the Canopy connector:
 | `google-workspace` | [Federated Google Workspace](docs/federation.md): one server, a profile per account | No | Piloted |
 | `voice` | [Voice front end](docs/voice.md) on Pipecat: a tool group per speaker, confirmation in code | No | Yes |
 
+These profiles are becoming first-class [components](docs/components.md) (design, not built).
+
 `clients/canopy init` writes `COMPOSE_PROFILES=search,storage` to `secrets.env`, so a default install starts
 Ollama, downloads bge-m3 and runs it on the host, which takes about 2 GB of RAM. On a small machine, edit
 `secrets.env` before `clients/canopy up`: remove `search` from `COMPOSE_PROFILES`, and either remove
