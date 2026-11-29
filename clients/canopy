@@ -416,6 +416,29 @@ def running_images() -> dict[str, str]:
             for n in sorted(set(names)) if re.search(r"(^|/)canopy:", n)}
 
 
+CORE_TAG = re.compile(r"v\d+(\.\d+)*|main|[0-9a-f]{7,40}")   # a release, main, or a commit (docs/customising.md)
+
+
+def api_image() -> str:
+    """The image the config gives the api service, or nothing if the config cannot be read here."""
+    try:
+        return json.loads(capture(*compose_args(), "config", "--format", "json") or "{}")["services"]["api"]["image"]
+    except (KeyError, TypeError, ValueError):
+        return ""
+
+
+def core_tag(names, api: str = "") -> str:
+    """The release tag of the core image. Component images (`canopy:cli-v1`, `canopy:agents-v1`,
+    `canopy:voice-v1`) carry a prefix, and their tag is not a ref of this repo. The api service's image
+    is asked first, then any Canopy image whose tag is a release (`v1`, `v1.05`), `main` or a commit hash."""
+    for name in ([api] if api else []) + sorted(names):
+        tag = name.rsplit(":", 1)[-1] if ":" in name else ""
+        if CORE_TAG.fullmatch(tag):
+            return tag
+    sys.exit(f"cannot tell the release from the images ({', '.join(sorted(names))}): "
+             "the core image should be tagged vN, vN.NN, main or a commit hash. Nothing was changed.")
+
+
 def release_ref(tag: str) -> str:
     """The commit of this repo that matches an image tag, so compose.yaml and the images agree."""
     if tag == "main":
@@ -482,7 +505,7 @@ def update(args: list[str] | tuple = ()) -> int:
     before = canopy_images() or running_images()
     if not before:
         sys.exit("cannot read the stack's images: check `canopy compose config`")
-    tag = next(n.rsplit(":", 1)[1] for n in before if ":cli-" not in n)
+    tag = core_tag(before, api_image())
     was_healthy = healthy(tries=1)
     head = capture("git", "-C", str(REPO), "rev-parse", "HEAD") if (REPO / ".git").exists() else ""
     if head:

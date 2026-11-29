@@ -43,6 +43,9 @@ CANDIDATES = 50           # per half of the hybrid search
 RERANK_CANDIDATES = int(os.environ.get("MEMORY_RERANK_CANDIDATES", "30"))
 RERANK_TIMEOUT = float(os.environ.get("MEMORY_RERANK_TIMEOUT_SEC", "3"))
 RERANK_DOC_CHARS = 1500
+# pgvector's HNSW default, hnsw.ef_search=40, drops true neighbours: on a store of about 14,000 memories
+# a record ranked 8th by an exact scan was missing at 40 and found at 100. Set per transaction.
+HNSW_EF_SEARCH = max(1, int(os.environ.get("MEMORY_HNSW_EF_SEARCH") or 200))
 QUERY_EMBED_TIMEOUT = float(os.environ.get("MEMORY_EMBED_TIMEOUT_SEC", "8"))
 EMBED_BATCH = 32
 MAINTENANCE = ("describe_namespace", "delete_namespace", "merge_namespace", "find_duplicates")
@@ -216,6 +219,12 @@ class Memories:
             return None
         return r
 
+    def _hnsw(self) -> None:
+        """Inside a transaction, before a vector query: a filter must not starve the result, and the
+        search list must be wide enough to keep true neighbours (HNSW_EF_SEARCH)."""
+        self.db.execute("SET LOCAL hnsw.iterative_scan = strict_order")
+        self.db.execute(f"SET LOCAL hnsw.ef_search = {HNSW_EF_SEARCH:d}")
+
     def _vector(self, text: str) -> np.ndarray:
         return unit(self.embed([text])[0])
 
@@ -227,7 +236,7 @@ class Memories:
 
     def _nearest(self, namespace: str, vec: np.ndarray):
         with self.db:
-            self.db.execute("SET LOCAL hnsw.iterative_scan = strict_order")
+            self._hnsw()
             return self.db.execute(
                 f"SELECT {COLUMNS}, 1 - (embedding <=> %s) AS score FROM workspace.memories "
                 "WHERE namespace = %s AND embedding IS NOT NULL AND embed_model = %s "
@@ -330,7 +339,7 @@ class Memories:
         vector_ids: list[str] = []
         if vec is not None:
             with self.db:
-                self.db.execute("SET LOCAL hnsw.iterative_scan = strict_order")
+                self._hnsw()
                 hits = self.db.execute(
                     f"SELECT id::text AS id, 1 - (embedding <=> %s) AS score FROM workspace.memories "
                     f"WHERE {where} AND embedding IS NOT NULL AND embed_model = %s "
