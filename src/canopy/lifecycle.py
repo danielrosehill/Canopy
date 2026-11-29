@@ -244,7 +244,9 @@ class Manager:
             while True:
                 state = self._get(f"/containers/{container['Id']}/json").get("State") or {}
                 health = (state.get("Health") or {}).get("Status")
-                if state.get("Running") and health in (None, "healthy") and (not url or self._reachable(url)):
+                # Ready: running, not unhealthy, and its port answers. Not "healthy": a healthcheck with a long
+                # interval and no start period reports "starting" for that whole interval (60 s seen live).
+                if state.get("Running") and health != "unhealthy" and (not url or self._reachable(url)):
                     break
                 if self._clock() > deadline:
                     raise LifecycleError(504, f"{name} did not start within {rt['start_timeout_sec']}s "

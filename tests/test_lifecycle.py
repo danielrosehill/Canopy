@@ -210,8 +210,20 @@ def test_start_waits_for_health_and_the_port():
     assert out["started"] and out["seconds"] >= 1.5
 
 
-def test_a_start_that_never_gets_healthy_times_out():
+def test_starting_health_with_an_answering_port_is_ready():
     d = FakeDocker(ctr("weather-mcp", owned_labels("w"), state="exited"), health="starting")
+    assert manager(d, [ON_DEMAND]).ensure_up("w")["started"] is True
+
+
+def test_a_start_whose_port_never_answers_times_out():
+    d = FakeDocker(ctr("weather-mcp", owned_labels("w"), state="exited"), health="starting")
+    with pytest.raises(lc.LifecycleError) as e:
+        manager(d, [ON_DEMAND], reachable=lambda u: False).ensure_up("w")
+    assert e.value.status == 504 and "did not start within 5s" in str(e.value)
+
+
+def test_an_unhealthy_start_times_out():
+    d = FakeDocker(ctr("weather-mcp", owned_labels("w"), state="exited"), health="unhealthy")
     with pytest.raises(lc.LifecycleError) as e:
         manager(d, [ON_DEMAND]).ensure_up("w")
     assert e.value.status == 504 and "did not start within 5s" in str(e.value)
