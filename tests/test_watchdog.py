@@ -100,10 +100,13 @@ def test_orphan_containers():
           container("phone-mcp", mode="host", cmd=["--listen", "10.1.1.1:8838"]),   # host network, by port
           container("jabra-mcp", mode="host", health=["CMD", "curl", "http://10.1.1.1:8840/healthz"]),
           container("browser", cid="b1", aliases=["web-mcp-2"]),
-          container("browser-mcp", mode="container:b1")]                    # shares a reached peer's network
+          container("browser-mcp", mode="container:b1"),                    # shares a reached peer's network
+          container("weather-mcp", labels={"canopy.server": "weather"}),   # on_demand: the gateway has the waker URL
+          container("gone-mcp", labels={"canopy.server": "gone"})]         # labelled for no upstream
+    ups.append({"name": "weather", "transport": "streamable_http", "url": "http://waker:8095/weather"})
     ups.append({"name": "b", "transport": "streamable_http", "url": "http://web-mcp-2:8931/mcp"})
     found = {f["container"] for f in cli.orphan_containers(cs, ups, "canopy")}
-    assert found == {"stale-mcp", "off-mcp"}
+    assert found == {"stale-mcp", "off-mcp", "gone-mcp"}
 
 
 def test_watchdog_on_and_off_keep_other_cron_lines(monkeypatch, tmp_path):

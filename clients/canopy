@@ -721,9 +721,12 @@ def orphan_containers(containers: list[dict], servers: list[dict], own_project: 
     canopy.mcp=true) that no enabled upstream reaches, by a container name, network alias, hostname or
     published port. canopy.watchdog.ignore=true leaves one out, such as a server only a hosted client uses.
     A container that shares another's network (network_mode: service:x) answers to that one's names; one
-    on the host network has no port map, so the ports in its command line, environment and healthcheck count."""
+    on the host network has no port map, so the ports in its command line, environment and healthcheck count.
+    A container labelled canopy.server=<an enabled upstream> is that upstream's, whatever URL the gateway uses:
+    an on_demand server is registered at the waker (docs/mcp-lifecycle.md), and may be stopped."""
     reach = [url_host_port(s.get("url") or "") for s in servers
              if s.get("url") and s.get("enabled", True) is not False]
+    upstreams = {s.get("name") for s in servers if s.get("enabled", True) is not False}
     hosts = {h for h, _ in reach}
     ports = {p for _, p in reach if p}
     by_id = {c["Id"]: c for c in containers}
@@ -753,6 +756,8 @@ def orphan_containers(containers: list[dict], servers: list[dict], own_project: 
         name = c.get("Name", "").lstrip("/")
         image = (c.get("Config") or {}).get("Image", "")
         if labels.get("canopy.watchdog.ignore") == "true" or labels.get("com.docker.compose.project") == own_project:
+            continue
+        if labels.get("canopy.server") in upstreams:
             continue
         if not (labels.get("canopy.mcp") == "true" or re.search(r"mcp", f"{name} {image}", re.I)):
             continue
