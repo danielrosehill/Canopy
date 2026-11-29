@@ -1,0 +1,16 @@
+{
+  "name": "memory",
+  "summary": "Namespaced memory for agents: hybrid recall over Postgres with pgvector, MCP and API",
+  "tier": "built-in",
+  "profile": "memory",
+  "services": [
+    "memory"
+  ],
+  "needs": {
+    "secrets": [],
+    "components": []
+  },
+  "ram_estimate_mb": 90,
+  "tested": false,
+  "docs": "docs/memory.md"
+}

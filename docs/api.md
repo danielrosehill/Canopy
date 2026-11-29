@@ -51,6 +51,10 @@ Every route except `/health` needs `Authorization: Bearer <token>`, from
 | `POST` | `/v1/backup` | Start `backup-data` alone, with no `restore-test` after it. Poll `/v1/jobs/backup-data/runs`. A 409 if no target is set. |
 | `GET` | `/v1/backup/config` | The backup target, which holds no secrets, and whether `RESTIC_PASSWORD` is set. A 409 if no target is set. |
 | `GET` | `/v1/backup/plan` | What `canopy restore` would bring back and overwrite. Changes nothing: a restore stops the stack, so it runs from the host. |
+| `GET` | `/v1/memory/stats` | Memory totals: memories, `unindexed` (no vector yet; the `memory-embed` job embeds them), `other_model` (a vector from another model), the embedding model, the oldest and newest, and the count per namespace. Needs the `memory` component, as do the routes below. |
+| `GET` | `/v1/memory/namespaces` | Memory namespaces with their descriptions and counts, as `list_namespaces` gives them. |
+| `GET` | `/v1/memory/namespaces/{name}/memories` | One namespace's memories, oldest first, with its `total`. Optional `limit` (up to 500) and `offset`. |
+| `GET` | `/v1/memory/export` | The readable copy: `format=jsonl` (the default, the import format) or `md`, one `namespace` or all. `embeddings=true` adds each vector and its model to JSONL, for a move to another store. The `memory-export` job writes the same files daily to `$CANOPY_DATA/memory-export`. |
 | `GET` | `/v1/context` | The user's context records (habits, SOPs, preferences, background notes) in `agent-data/context`, with the repo's `head` and `remote`. |
 | `POST` | `/v1/context/push` | Pull the `CONTEXT_REMOTE` with rebase, then push. The `context-push` job runs this hourly when a remote is set. A 409 if the remote does not rebase: nothing is forced. |
 | `GET` | `/v1/context/{kind}/{name}` | One record's markdown. `kind` is habit, sop, preference or context. |

@@ -32,8 +32,13 @@ EMBED_ON_SYNC = os.environ.get("EMBED_ON_SYNC", "false").lower() == "true"
 # A refresh deletes and registers each server again, so its tools vanish briefly. Off unless asked for.
 TOOL_REFRESH = os.environ.get("CANOPY_TOOL_REFRESH", "false").lower() == "true"
 
+# The `memory` component (docs/memory.md): compose passes COMPOSE_PROFILES to `api` as CANOPY_PROFILES.
+MEMORY = "memory" in {p.strip() for p in os.environ.get("CANOPY_PROFILES", "").split(",")}
+
+
 def defaults(config: Path) -> list[dict]:
-    """Backups start once `backup.json` names a target. `backup-config` pushes only what changed."""
+    """Backups start once `backup.json` names a target. `backup-config` pushes only what changed. The
+    memory jobs run with the `memory` component: `memory-embed` embeds only rows with no vector yet."""
     target = (config / "backup.json").is_file()
     return [{"name": "sync", "every": "1h"}, {"name": "sync-recent", "every": "1m"},
             {"name": "gateway-refresh", "every": "15m"}, {"name": "embed", "after": "sync", "enabled": EMBED_ON_SYNC},
@@ -41,7 +46,9 @@ def defaults(config: Path) -> list[dict]:
             {"name": "backup-config", "every": "1h", "enabled": target},
             {"name": "restore-test", "after": "backup-data", "enabled": target},
             {"name": "storage-expiry", "every": "1d"},
-            {"name": "context-push", "every": "1h", "enabled": bool(os.environ.get("CONTEXT_REMOTE", "").strip())}, {"name": "tool-refresh", "every": "1d", "enabled": TOOL_REFRESH}]
+            {"name": "context-push", "every": "1h", "enabled": bool(os.environ.get("CONTEXT_REMOTE", "").strip())}, {"name": "tool-refresh", "every": "1d", "enabled": TOOL_REFRESH},
+            {"name": "memory-embed", "every": "15m", "enabled": MEMORY and bool(os.environ.get("EMBED_PROVIDER"))},
+            {"name": "memory-export", "every": "1d", "enabled": MEMORY}]
 
 
 _UNITS = {"m": 60, "h": 3600, "d": 86400}
