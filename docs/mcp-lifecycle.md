@@ -1,6 +1,8 @@
 # MCP servers: registry and lifecycle
 
-Status (2026-11-29): design. Nothing here is built yet. It sits next to [components](components.md), which manages
+Status (2026-11-29): step 1 built: `runtime` blocks are validated (`canopy validate`, `apply`), never sent to the
+gateway and never cause a re-registration; `GET /v1/servers` and `canopy servers list|check` report ownership,
+read-only, through the `resources` component's Docker proxy. Steps 2-4 are design. It sits next to [components](components.md), which manages
 Canopy's own optional parts. This page covers the MCP servers an instance fronts.
 
 ## Why
@@ -54,7 +56,8 @@ A container is Canopy's to manage only when **both** hold:
    that defines it. The instance id comes from settings (`CANOPY_INSTANCE`, default the compose project name).
 
 Any mismatch (labels but no entry, an entry but no labels, labels naming another instance) and the manager refuses,
-then reports it. Two instances on one host never touch each other's servers. Labels can't be added to a running
+then reports it. Ownership is checked across every container on the host, not only this compose project's: an MCP
+server often runs in its own stack. A service name matching more than one container is refused too. Two instances on one host never touch each other's servers. Labels can't be added to a running
 container, so adopting an existing server means adding the labels in its compose file and recreating it once.
 
 The orphan check in `canopy watchdog` builds on the same rule. An MCP container with no registry entry is

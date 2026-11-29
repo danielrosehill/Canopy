@@ -28,6 +28,7 @@ from .backup import BackupError, Backups
 from . import store
 from .control import Control, ControlError, write_secret
 from .embedder import Embedder, EmbedError
+from .lifecycle import Registry
 from .resources import Resources
 from .storage import DEFAULT_EXPIRES, MAX_BYTES, Storage
 from .usercontext import ContextError, UserContext
@@ -197,6 +198,15 @@ def create_app(control: Control, token: str, embedder: Embedder | None = None,
     def list_servers(_: Request) -> JSONResponse:
         return JSONResponse(control.gateway().servers())
 
+    def registry(_: Request) -> JSONResponse:
+        """The registry and who owns what (docs/mcp-lifecycle.md). Read-only."""
+        if control.registry is None:
+            raise ControlError(503, "the registry is not set up")
+        try:
+            return JSONResponse(control.registry())
+        except httpx.ConnectError as e:
+            raise ControlError(503, f"no Docker socket proxy (component `resources`): {e}") from None
+
     def list_groups(_: Request) -> JSONResponse:
         return JSONResponse(control.gateway().groups())
 
@@ -328,6 +338,7 @@ def create_app(control: Control, token: str, embedder: Embedder | None = None,
     return Starlette(routes=[
         Route("/health", health),
         Route("/v1/status", status),
+        Route("/v1/servers", registry),
         Route("/v1/gateway/servers", list_servers),
         Route("/v1/gateway/servers", add_server, methods=["POST"]),
         Route("/v1/gateway/servers/{name}", remove_server, methods=["DELETE"]),
@@ -391,7 +402,10 @@ def main() -> None:
     backups = Backups(db)
     storage.prepare()
     control.extra_checks["storage"] = storage.check
-    control.resources = Resources().report
+    resources = Resources()
+    control.resources = resources.report
+    control.registry = Registry(lambda: control.effective_config()["servers"], resources.docker_get,
+                                resources.project).report
     jobs = sched.CatalogueJobs(db, control._tool_text)
     context = UserContext(on_change=lambda: jobs.reindex_user_context())
     try:

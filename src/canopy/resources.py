@@ -91,6 +91,10 @@ class Resources:
         r.raise_for_status()
         return r.json()
 
+    def docker_get(self, path: str) -> object:
+        """A read through the proxy, shared with the registry (src/canopy/lifecycle.py)."""
+        return self._get(path)
+
     def project(self) -> str:
         """This stack's compose project: set, or read from this container's own labels (its hostname is
         its container ID), since `docker compose -p` can rename it."""

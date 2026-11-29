@@ -37,6 +37,7 @@ import httpx
 
 from . import gateway as gw
 from . import index as ix
+from .lifecycle import RUNTIME_KEY, runtime_problems
 
 ADMIN_DIR = Path(os.environ.get("CANOPY_ADMIN_DIR", "/admin"))
 CONFIG = Path(os.environ.get("CANOPY_CONFIG", "/config"))
@@ -130,6 +131,12 @@ def expand(value: object, env: dict[str, str]) -> object:
 
 def digest(value: object) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def server_digest(server: dict) -> str:
+    """What decides whether a server is registered again. `runtime` is Canopy's own (start and stop), not the
+    gateway's, so changing it never re-registers."""
+    return digest({k: v for k, v in server.items() if k != RUNTIME_KEY})
 
 
 def merged_groups(groups: list[dict]) -> list[dict]:
@@ -341,7 +348,7 @@ class Gateway:
         """A registration can time out even though it worked, so the server list decides. The
         gateway lists a server before it has fetched the tools, so after a timeout the tools
         have to arrive too, or a group built next would miss them."""
-        server = {k: v for k, v in server.items() if k not in SERVER_KEYS and k != HUB_KEY}
+        server = {k: v for k, v in server.items() if k not in SERVER_KEYS and k not in (HUB_KEY, RUNTIME_KEY)}
         name = server["name"]
         previous = self.saved_server(name)
         self.http.delete(f"/api/v0/servers/{name}")
@@ -470,6 +477,7 @@ class Control:
         self.last_apply: dict | None = None
         self.extra_checks: dict[str, Callable[[], dict]] = {}   # parts /v1/status reports, set by `api`
         self.resources: Callable[[], dict] | None = None        # resource use for /v1/status, set by `api`
+        self.registry: Callable[[], dict] | None = None         # GET /v1/servers (lifecycle), set by `api`
         self._mcp = gw.McpClient(f"{gw.GATEWAY_URL}/mcp", timeout=10, name="canopy-status")
         self._gateway: tuple[str, Gateway] | None = None   # one client per admin token, not one per call
         self._gateway_lock = threading.Lock()
@@ -554,7 +562,7 @@ class Control:
             except KeyError as e:
                 failures.append(f"{name}: environment variable {e.args[0]} is not set")
                 continue
-            d = digest(server)
+            d = server_digest(server)
             if state.get(name) == d and name in live:
                 if not builtin or self._builtin_current(g, server):
                     continue
@@ -753,6 +761,7 @@ class Control:
             if name in BUILTIN_NAMES:
                 problems.append(f"{name}: is built in")
             seen.add(name)
+            problems += runtime_problems(s)
             if s.get("new_tools", "enabled") not in ("enabled", "disabled"):
                 problems.append(f"{name}: `new_tools` is enabled or disabled")
             off = s.get("disabled_tools", [])
@@ -819,7 +828,7 @@ class Control:
             name = raw["name"]
             if name not in live:
                 register.append({"name": name, "why": "not on the gateway"})
-            elif state.get(name) != digest(expand(raw, self.env)):
+            elif state.get(name) != server_digest(expand(raw, self.env)):
                 register.append({"name": name, "why": "changed" if name in state else "not registered by apply"})
         remove, held = self._prunable(doc, state)
         wanted = merged_groups(doc["groups"])
@@ -850,7 +859,7 @@ class Control:
             doc["servers"] = [s for s in doc["servers"] if s.get("name") != name] + [raw]
             write_json(self.servers_path, doc)
             state = self.read_state()
-            state[name] = digest(server)
+            state[name] = server_digest(server)
             self.write_state(state)
             rebuilt = self._rebuild_for(g, doc, name)
         return {"registered": name, "rebuilt_groups": rebuilt, "sync_error": self.sync()}

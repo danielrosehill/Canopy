@@ -13,6 +13,9 @@
     canopy status                   health of every component
     canopy components [list] [--json]    the optional parts: tier, on or off, tested, RAM estimate, missing secrets
     canopy servers | groups | tools list what the gateway has
+    canopy servers list [--json]    the MCP server registry: kind, lifecycle, state, and whether Canopy owns each
+    canopy servers check [--json]   runtime problems, labelled containers no entry names, on_demand servers not owned.
+                                    Exit 1 when it finds something
     canopy hubs                     the remote hubs, their direct URLs, and any loop or hairpin
     canopy add-server FILE [--replace]    FILE is JSON, or - for stdin
     canopy remove-server NAME
@@ -1055,6 +1058,29 @@ def component_rows() -> list[dict]:
     return rows
 
 
+def registry(args: list[str]) -> int:
+    """`canopy servers list|check`: the MCP server registry and ownership (docs/mcp-lifecycle.md). Read-only."""
+    code, reply = call("GET", "/v1/servers", timeout=60)
+    if code >= 400 or not isinstance(reply, dict):
+        sys.exit(f"cannot read the registry: {reply}")
+    if "--json" in args:
+        print(json.dumps(reply, indent=2, ensure_ascii=False))
+    elif args[0] == "list":
+        print(f"instance {reply['instance']}")
+        rows = [(r["name"], r["kind"] or "-", r["lifecycle"], r["state"] or "-",
+                 "yes" if r["owned"] else f"no: {r['why_not']}") for r in reply["servers"]]
+        widths = [max([len(h), *(len(x[i]) for x in rows)]) for i, h in enumerate(("SERVER", "KIND", "LIFECYCLE", "STATE"))]
+        print("  ".join(h.ljust(w) for h, w in zip(("SERVER", "KIND", "LIFECYCLE", "STATE"), widths)) + "  OWNED")
+        for r in rows:
+            print("  ".join(x.ljust(w) for x, w in zip(r, widths)) + "  " + r[4])
+    findings = reply["problems"] + [f"{x['container']}: {x['why']}" for x in reply["strays"]]
+    findings += [f"{r['name']}: lifecycle {r['lifecycle']}, but not owned: {r['why_not']}"
+                 for r in reply["servers"] if r["lifecycle"] != "always" and r["kind"] == "container" and not r["owned"]]
+    if args[0] == "check" and "--json" not in args:
+        print("\n".join(findings) or "registry and containers agree")
+    return 1 if args[0] == "check" and findings else 0
+
+
 def components(args: list[str]) -> int:
     action = next((a for a in args if not a.startswith("-")), "list")
     if action != "list":
@@ -1118,6 +1144,8 @@ def main() -> int:
         return status()
     if cmd == "components":
         return components(args)
+    if cmd == "servers" and args[:1] and args[0] in ("list", "check"):
+        return registry(args)
     if cmd in ("servers", "groups", "tools", "hubs"):
         return show("GET", f"/v1/gateway/{cmd}")
     if cmd == "add-server" and args:
