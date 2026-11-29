@@ -7,6 +7,9 @@
     canopy down [compose args]      stop it. Data stays in the folders
     canopy update [--no-backup]     back up, move to the newest release of CANOPY_TAG, and go back if unhealthy
     canopy auto-update on [HH:MM] | off | status    run `canopy update` every night from cron (default 04:30)
+    canopy watchdog [--fix] [--json]    leaked stdio children, orphan MCP containers, memory that only grows.
+                                    --fix kills orphan and stuck children. Exit 1 when it finds something
+    canopy watchdog on [MINUTES] [--fix] | off | status    run it from cron (default every 30 minutes)
     canopy status                   health of every component
     canopy servers | groups | tools list what the gateway has
     canopy hubs                     the remote hubs, their direct URLs, and any loop or hairpin
@@ -568,6 +571,345 @@ def auto_update(args: list[str]) -> int:
     return 0
 
 
+# --- watchdog: leaked stdio children, orphan MCP containers, memory that only grows -------------------
+
+WATCHDOG_MARK = "# canopy watchdog"
+MIB = 1 << 20
+SEP_REC, SEP_FIELD = "\x1e", "\x1f"
+# One record per process in the gateway container: pid, /proc/PID/stat, the command line, VmRSS.
+PROC_SCRIPT = ('cat /proc/uptime; for d in /proc/[0-9]*; do [ -r "$d/cmdline" ] || continue; '
+               'printf "\\036%s\\037" "${d#/proc/}"; cat "$d/stat" 2>/dev/null; printf "\\037"; '
+               'tr "\\000" " " < "$d/cmdline" 2>/dev/null; printf "\\037"; grep VmRSS "$d/status" 2>/dev/null; done')
+
+
+class Proc(NamedTuple):
+    pid: int
+    ppid: int
+    state: str
+    age: float      # seconds
+    rss: int        # bytes
+    cmd: str
+
+
+def parse_procs(text: str, ticks: int = 100) -> list[Proc]:
+    """What PROC_SCRIPT printed. Kernel threads (an empty command line) are left out."""
+    head, *records = text.split(SEP_REC)
+    uptime = float(head.split()[0]) if head.split() else 0.0
+    out = []
+    for rec in records:
+        parts = rec.split(SEP_FIELD)
+        if len(parts) < 4 or not parts[2].strip() or ")" not in parts[1]:
+            continue
+        after = parts[1].rsplit(")", 1)[1].split()
+        if len(after) < 20:
+            continue
+        rss = re.search(r"(\d+)\s*kB", parts[3])
+        out.append(Proc(int(parts[0]), int(after[1]), after[0], max(0.0, uptime - int(after[19]) / ticks),
+                        int(rss[1]) * 1024 if rss else 0, parts[2].strip()))
+    return out
+
+
+def stdio_signature(server: dict) -> str:
+    """The part of a stdio server's launch line that names it: its last argument that is not a flag
+    (a package such as some-mcp@1.2.0, or an entry point), else the command."""
+    args = [a for a in (server.get("args") or []) if isinstance(a, str) and a and not a.startswith("-")]
+    return args[-1] if args else Path(server.get("command") or "").name
+
+
+def leaked_children(procs: list[Proc], servers: list[dict], max_age: float) -> list[dict]:
+    """The gateway's stdio children that should not be there. Each child of the gateway's root process
+    is one launch; its subtree is what it costs.
+
+    orphan     its server is no longer a registered, enabled stdio server (removed, disabled, or moved to http)
+    stuck      a stateless server's process older than max_age: a call should have ended it long ago
+    duplicate  a second copy of a stateful server, which needs only one. The newest is kept
+    """
+    by_pid = {p.pid: p for p in procs}
+    root = 1 if 1 in by_pid else min(by_pid, default=0)
+    kids: dict[int, list[Proc]] = {}
+    for p in procs:
+        kids.setdefault(p.ppid, []).append(p)
+
+    def subtree(p: Proc) -> list[Proc]:
+        out, todo = [], [p]
+        while todo:
+            q = todo.pop()
+            out.append(q)
+            todo.extend(kids.get(q.pid, []))
+        return out
+
+    stdio = [s for s in servers if s.get("transport") == "stdio" and s.get("enabled", True) is not False]
+    sigs = [(s, stdio_signature(s)) for s in stdio]
+    found, stateful = [], {}
+    for top in kids.get(root, []):
+        tree = subtree(top)
+        text = " ".join(q.cmd for q in tree)
+        entry = {"pid": top.pid, "cmd": top.cmd[:160], "age_sec": round(top.age), "processes": len(tree), "pids": [q.pid for q in tree],
+                 "rss_mib": round(sum(q.rss for q in tree) / MIB, 1),
+                 "zombies": sum(q.state == "Z" for q in tree)}
+        match = next((s for s, sig in sigs if sig and sig in text), None)
+        if match is None:
+            found.append({**entry, "kind": "orphan", "server": None})
+        elif (match.get("session_mode") or "stateless") == "stateful":
+            stateful.setdefault(match["name"], []).append({**entry, "server": match["name"]})
+        elif top.age > max_age:
+            found.append({**entry, "kind": "stuck", "server": match["name"]})
+    for copies in stateful.values():
+        copies.sort(key=lambda e: e["age_sec"])            # youngest first, and kept
+        found.extend({**e, "kind": "duplicate"} for e in copies[1:])
+    return found
+
+
+def parse_size(text: str) -> int:
+    m = re.fullmatch(r"\s*([\d.]+)\s*([KMGT]?i?B)\s*", text)
+    if not m:
+        return 0
+    scale = {"B": 1, "KB": 1000, "KiB": 1024, "MB": 1000**2, "MiB": MIB, "GB": 1000**3, "GiB": 1 << 30,
+             "TB": 1000**4, "TiB": 1 << 40}
+    return int(float(m[1]) * scale.get(m[2], 1))
+
+
+def record_memory(history: dict, stats: list[tuple[str, str, int, int]], now: float, keep: float) -> dict:
+    """Add one sample per running container (id, name, used, limit) and drop what is older than keep,
+    or gone. Keyed by container id, so a restarted or recreated container starts a fresh series."""
+    out = {}
+    for cid, name, used, limit in stats:
+        old = history.get(cid, {}).get("samples", [])
+        out[cid] = {"name": name, "limit": limit,
+                    "samples": [s for s in old if now - s[0] <= keep] + [[round(now), used]]}
+    return out
+
+
+def memory_findings(history: dict, host_total: int, cfg: dict) -> list[dict]:
+    """growing     up by at least growth_mib and growth_pct over min_span or more, nearly every step up
+    near-limit  at 90% or more of a memory limit that is set (less than the host's total)"""
+    found = []
+    for cid, h in history.items():
+        s = h["samples"]
+        used, limit = s[-1][1], h.get("limit") or 0
+        if limit and limit < host_total and used >= 0.9 * limit:
+            found.append({"kind": "near-limit", "container": h["name"], "used_mib": round(used / MIB),
+                          "limit_mib": round(limit / MIB)})
+        if len(s) < 4 or s[-1][0] - s[0][0] < cfg["min_span"]:
+            continue
+        first = sorted(x[1] for x in s[:3])[1]
+        last = sorted(x[1] for x in s[-3:])[1]
+        steps = [b[1] >= a[1] * 0.98 for a, b in zip(s, s[1:])]   # a 2% dip is noise, not a release
+        grew = last - first
+        if (grew >= cfg["growth_mib"] * MIB and grew >= first * cfg["growth_pct"] / 100
+                and sum(steps) >= 0.7 * len(steps)):
+            found.append({"kind": "growing", "container": h["name"], "from_mib": round(first / MIB),
+                          "to_mib": round(last / MIB), "hours": round((s[-1][0] - s[0][0]) / 3600, 1)})
+    return found
+
+
+def url_host_port(url: str) -> tuple[str, int | None]:
+    u = urllib.parse.urlsplit(url.replace("${", "").replace("}", ""))
+    try:
+        return (u.hostname or "").lower(), u.port
+    except ValueError:
+        return (u.hostname or "").lower(), None
+
+
+def orphan_containers(containers: list[dict], servers: list[dict], own_project: str) -> list[dict]:
+    """Running containers that look like MCP servers (the name or image says mcp, or the label
+    canopy.mcp=true) that no enabled upstream reaches, by a container name, network alias, hostname or
+    published port. canopy.watchdog.ignore=true leaves one out, such as a server only a hosted client uses.
+    A container that shares another's network (network_mode: service:x) answers to that one's names; one
+    on the host network has no port map, so the ports in its command line and environment count."""
+    reach = [url_host_port(s.get("url") or "") for s in servers
+             if s.get("url") and s.get("enabled", True) is not False]
+    hosts = {h for h, _ in reach}
+    ports = {p for _, p in reach if p}
+    by_id = {c["Id"]: c for c in containers}
+
+    def names(c: dict) -> set[str]:
+        out = {c.get("Name", "").lstrip("/").lower(), (c.get("Config") or {}).get("Hostname", "").lower()}
+        labels = (c.get("Config") or {}).get("Labels") or {}
+        out.add(labels.get("com.docker.compose.service", "").lower())
+        for net in ((c.get("NetworkSettings") or {}).get("Networks") or {}).values():
+            out.update(a.lower() for a in (net.get("Aliases") or []) + (net.get("DNSNames") or []))
+        return out - {""}
+
+    def published(c: dict) -> set[int]:
+        out = set()
+        if (c.get("HostConfig") or {}).get("NetworkMode") == "host":   # no port map: read the launch line
+            conf = c.get("Config") or {}
+            line = " ".join((conf.get("Entrypoint") or []) + (conf.get("Cmd") or []) + (conf.get("Env") or []))
+            out.update(int(m) for m in re.findall(r"(?:[:=]|--port[ =])(\d{2,5})\b", line))
+        for binds in ((c.get("NetworkSettings") or {}).get("Ports") or {}).values():
+            out.update(int(b["HostPort"]) for b in binds or [] if b.get("HostPort", "").isdigit())
+        return out
+
+    found = []
+    for c in containers:
+        labels = (c.get("Config") or {}).get("Labels") or {}
+        name = c.get("Name", "").lstrip("/")
+        image = (c.get("Config") or {}).get("Image", "")
+        if labels.get("canopy.watchdog.ignore") == "true" or labels.get("com.docker.compose.project") == own_project:
+            continue
+        if not (labels.get("canopy.mcp") == "true" or re.search(r"mcp", f"{name} {image}", re.I)):
+            continue
+        mode = (c.get("HostConfig") or {}).get("NetworkMode", "")
+        peer = by_id.get(mode.removeprefix("container:")) if mode.startswith("container:") else None
+        nets = names(c) | (names(peer) if peer else set())
+        pub = published(c) | (published(peer) if peer else set())
+        if not (nets & hosts or pub & ports):
+            found.append({"kind": "orphan-container", "container": name, "image": image})
+    return found
+
+
+def watchdog_settings() -> dict:
+    return {"max_age": seconds_setting("WATCHDOG_STDIO_MAX_AGE", "1h"),
+            "min_span": seconds_setting("WATCHDOG_GROWTH_SPAN", "6h"),
+            "keep": seconds_setting("WATCHDOG_HISTORY", "2d"),
+            "growth_mib": int(setting("WATCHDOG_GROWTH_MIB", "200")),
+            "growth_pct": int(setting("WATCHDOG_GROWTH_PCT", "50")),
+            "webhook": setting("WATCHDOG_WEBHOOK", "")}
+
+
+def seconds_setting(name: str, default: str) -> int:
+    span = setting(name, default)
+    m = re.fullmatch(r"([1-9]\d*)([smhd])", span)
+    if not m:
+        sys.exit(f"{name} is a number and s, m, h or d, such as {default}: {span!r}")
+    return int(m[1]) * {"s": 1, "m": 60, "h": 3600, "d": 86400}[m[2]]
+
+
+def gateway_container() -> str:
+    project = setting("COMPOSE_PROJECT_NAME", "canopy")
+    return capture("docker", "ps", "-q", "--filter", f"label=com.docker.compose.project={project}",
+                   "--filter", "label=com.docker.compose.service=gateway").split("\n")[0]
+
+
+def host_memory() -> int:
+    try:
+        m = re.search(r"MemTotal:\s+(\d+)", Path("/proc/meminfo").read_text())
+        return int(m[1]) * 1024 if m else 0
+    except OSError:
+        return 0
+
+
+def watchdog_check(fix: bool) -> dict:
+    cfg = watchdog_settings()
+    code, servers = call("GET", "/v1/gateway/servers", timeout=60)
+    if code >= 400 or not isinstance(servers, list):
+        sys.exit(f"cannot list the gateway's servers: {servers}")
+    report: dict = {"checked": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "findings": [], "notes": []}
+
+    gw = gateway_container()
+    if not gw:
+        report["notes"].append("the gateway container is not running, so its stdio children were not checked")
+    else:
+        raw = capture("docker", "exec", gw, "sh", "-c", PROC_SCRIPT)
+        if not raw:
+            report["notes"].append("could not read the gateway's processes (no shell in its image?)")
+        leaks = leaked_children(parse_procs(raw, os.sysconf("SC_CLK_TCK")), servers, cfg["max_age"]) if raw else []
+        for leak in leaks:
+            if fix and leak["kind"] != "duplicate":   # which copy holds the live session is unknown
+                done = subprocess.run(["docker", "exec", gw, "kill", "-TERM", *map(str, leak["pids"])],
+                                      capture_output=True, text=True)
+                leak["killed"] = done.returncode == 0
+        report["findings"] += [{**x, "kind": f"stdio-{x['kind']}"} for x in leaks]
+
+    lines = capture("docker", "stats", "--no-stream", "--format", "{{.ID}}\t{{.Name}}\t{{.MemUsage}}")
+    stats = []
+    for line in lines.splitlines():
+        cid, name, usage = (line.split("\t") + ["", ""])[:3]
+        used, _, limit = usage.partition("/")
+        stats.append((cid, name, parse_size(used), parse_size(limit)))
+    state = places().data / "watchdog"
+    state.mkdir(parents=True, exist_ok=True)
+    hist_file = state / "memory.json"
+    try:
+        history = json.loads(hist_file.read_text())
+    except (OSError, ValueError):
+        history = {}
+    history = record_memory(history, stats, time.time(), cfg["keep"])
+    hist_file.write_text(json.dumps(history))
+    report["findings"] += memory_findings(history, host_memory(), cfg)
+
+    ids = capture("docker", "ps", "-q").split()
+    inspected = json.loads(capture("docker", "inspect", *ids) or "[]") if ids else []
+    report["findings"] += orphan_containers(inspected, servers, setting("COMPOSE_PROJECT_NAME", "canopy"))
+    report["containers"] = len(stats)
+    report["memory_mib"] = round(sum(s[2] for s in stats) / MIB)
+    (state / "last.json").write_text(json.dumps(report, indent=2))
+    return report
+
+
+def describe(f: dict) -> str:
+    k = f["kind"]
+    if k.startswith("stdio-"):
+        what = f"server {f['server']}" if f.get("server") else "no registered stdio server"
+        done = {True: ", killed", False: ", kill failed"}.get(f.get("killed"), "")
+        return (f"{k}: pid {f['pid']} ({what}), {f['processes']} processes, {f['rss_mib']} MiB, "
+                f"{f['age_sec'] // 3600} h old{done}: {f['cmd'][:90]}")
+    if k == "growing":
+        return f"growing: {f['container']} {f['from_mib']} -> {f['to_mib']} MiB in {f['hours']} h"
+    if k == "near-limit":
+        return f"near-limit: {f['container']} {f['used_mib']} of {f['limit_mib']} MiB"
+    return f"orphan-container: {f['container']} ({f['image']}) is reached by no enabled upstream"
+
+
+def notify(url: str, report: dict) -> None:
+    text = "Canopy watchdog: " + "; ".join(describe(f) for f in report["findings"])
+    body = json.dumps({"text": text[:3500], "findings": report["findings"]}).encode()
+    try:
+        urllib.request.urlopen(urllib.request.Request(url, data=body, method="POST",
+                               headers={"Content-Type": "application/json"}), timeout=20).close()
+    except (urllib.error.URLError, OSError) as e:
+        print(f"the webhook failed: {e}", file=sys.stderr)
+
+
+def watchdog(args: list[str]) -> int:
+    """canopy watchdog [--fix] [--json] | on [MINUTES] [--fix] | off | status"""
+    if IN_CLI:
+        sys.exit("run `canopy watchdog` on the host, not in the cli container: it needs docker")
+    action = args[0] if args and not args[0].startswith("--") else "check"
+    flags = set(args[1:] if action != "check" else args)
+    mark = f"{WATCHDOG_MARK} {REPO}"
+    if action in ("on", "off", "status"):
+        lines = crontab_lines()
+        mine = [ln for ln in lines if ln.endswith(mark)]
+        if action == "status":
+            print(f"on: {mine[0]}" if mine else "off")
+            last = places().data / "watchdog" / "last.json"
+            if last.is_file():
+                rep = json.loads(last.read_text())
+                print(f"last check {rep['checked']}: {len(rep['findings'])} finding(s)")
+            return 0
+        rest = [ln for ln in lines if not ln.endswith(mark)]
+        if action == "on":
+            every = next((a for a in args[1:] if a.isdigit()), "30")
+            if not 1 <= int(every) <= 59:
+                sys.exit("MINUTES is 1 to 59")
+            q = shlex.quote
+            log = places().data / "watchdog.log"
+            fix = " --fix" if "--fix" in flags else ""
+            rest.append(f"*/{int(every)} * * * * PATH={q(os.environ.get('PATH', ''))} {q(sys.executable)} "
+                        f"{q(str(REPO / 'clients/canopy'))} watchdog{fix} >> {q(str(log))} 2>&1 {mark}")
+        subprocess.run(["crontab", "-"], input="".join(f"{ln}\n" for ln in rest), text=True, check=True)
+        print(f"on: {rest[-1]}" if action == "on" else "off")
+        return 0
+    if action != "check" or flags - {"--fix", "--json"}:
+        sys.exit(watchdog.__doc__)
+    report = watchdog_check("--fix" in flags)
+    if "--json" in flags:
+        print(json.dumps(report, indent=2))
+    else:
+        print(f"{report['checked']}: {report['containers']} containers, {report['memory_mib']} MiB, "
+              f"{len(report['findings'])} finding(s)")
+        for f in report["findings"]:
+            print("  " + describe(f))
+        for n in report["notes"]:
+            print("  note: " + n)
+    url = watchdog_settings()["webhook"]
+    if url and report["findings"]:
+        notify(url, report)
+    return 1 if report["findings"] else 0
+
+
 def seed_exit_code() -> int:
     out = subprocess.run([*compose_args(), "ps", "-a", "--format", "json", "seed"], env=compose_env(),
                          capture_output=True, text=True).stdout
@@ -683,6 +1025,8 @@ def main() -> int:
         return update(args)
     if cmd == "auto-update":
         return auto_update(args)
+    if cmd == "watchdog":
+        return watchdog(args)
     if cmd == "down":
         return compose("down", *args)
     if cmd == "compose":

@@ -49,6 +49,40 @@ it. With `CANOPY_TAG=v1` the stack then follows each new v1 release; a full tag 
 there is nothing to update to. With an overlay, `update` pulls it first, so a `CANOPY_TAG` changed there is the
 one it moves to.
 
+## Watchdog: leaks and orphans
+
+A gateway that has run for a while collects things nobody asked for. An upstream moves from stdio to http and its
+old stdio processes stay alive inside the gateway. A stateless call never returns, so its process never exits. A
+container that served an upstream keeps running after the upstream is removed. A server's memory climbs a few
+megabytes an hour until the host swaps. `canopy watchdog` looks for all four, on the host, because it needs Docker:
+
+| Finding | What it means | `--fix` |
+| --- | --- | --- |
+| `stdio-orphan` | a child of the gateway whose server is not a registered, enabled stdio server (removed, disabled, or moved to http) | kills its process tree |
+| `stdio-stuck` | a stateless stdio server's process older than `WATCHDOG_STDIO_MAX_AGE` (default `1h`) | kills its process tree |
+| `stdio-duplicate` | a second copy of a stateful stdio server, which needs one | reports only: which copy holds the live session is unknown |
+| `orphan-container` | a running container that looks like an MCP server (`mcp` in its name or image, or the label `canopy.mcp=true`) that no enabled upstream reaches by name, network alias or published port | reports only |
+| `growing` | a container's memory rose by `WATCHDOG_GROWTH_MIB` (200) and `WATCHDOG_GROWTH_PCT` (50%) over `WATCHDOG_GROWTH_SPAN` (`6h`) or more, almost every sample up | reports only |
+| `near-limit` | a container at 90% of a memory limit that is set | reports only |
+
+```bash
+canopy watchdog                 # check once and print what it found; exit 1 if anything
+canopy watchdog --fix --json    # kill leaked stdio children too, and print JSON
+canopy watchdog on 30 --fix     # from cron every 30 minutes; off and status as for auto-update
+```
+
+Memory needs history, so a growth finding appears only after `WATCHDOG_GROWTH_SPAN` of runs. Samples are kept for
+`WATCHDOG_HISTORY` (`2d`) in `$CANOPY_DATA/watchdog/memory.json`, keyed by container id, so a restart starts a new
+series. The last report is `$CANOPY_DATA/watchdog/last.json`, and cron runs log to `$CANOPY_DATA/watchdog.log`. Set
+`WATCHDOG_WEBHOOK` to a URL and each run that finds something POSTs `{"text": ..., "findings": [...]}` to it.
+
+A container that is meant to run with no upstream, such as an MCP server only a hosted client reaches through a
+tunnel, takes the label `canopy.watchdog.ignore=true`. Containers in Canopy's own compose project are never
+flagged as orphans. A container on the host network has no port map, so the ports in its command line and
+environment are what count; one that shares another's network (`network_mode: service:x`) answers to that one's
+names. Killing an orphan is safe, since no server owns it, and so is killing a stuck stateless call: the gateway starts a
+fresh process for the next one.
+
 ## Validate and benchmark
 
 Ask your agent to validate Canopy, or run `/canopy-connector:validate`. It is one skill because the two questions
