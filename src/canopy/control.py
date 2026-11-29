@@ -38,6 +38,7 @@ import httpx
 from . import gateway as gw
 from . import index as ix
 from .lifecycle import RUNTIME_KEY, runtime_problems
+from .waker import via_waker
 
 ADMIN_DIR = Path(os.environ.get("CANOPY_ADMIN_DIR", "/admin"))
 CONFIG = Path(os.environ.get("CANOPY_CONFIG", "/config"))
@@ -158,6 +159,8 @@ def merged_groups(groups: list[dict]) -> list[dict]:
 POLICY_KEYS = ("confirm", "no_confirm")
 SERVER_KEYS = ("new_tools", "disabled_tools")
 HUB_KEY = "hub"   # Canopy's own, never sent to the gateway (docs/hubs.md)
+# on_demand servers are registered through the waker (src/canopy/waker.py); empty: registered directly
+WAKER_URL = os.environ.get("CANOPY_WAKER_URL", "")
 HUB_ROLES = ("remote",)
 HUB_FIELDS = ("role", "site", "direct_url", "exposes")
 
@@ -559,7 +562,7 @@ class Control:
             name = raw.get("name", "?")
             builtin = raw in BUILTIN_SERVERS
             try:
-                server = expand(raw, self.env)
+                server = via_waker(expand(raw, self.env), WAKER_URL)
             except KeyError as e:
                 failures.append(f"{name}: environment variable {e.args[0]} is not set")
                 continue
@@ -831,7 +834,7 @@ class Control:
             name = raw["name"]
             if name not in live:
                 register.append({"name": name, "why": "not on the gateway"})
-            elif state.get(name) != server_digest(expand(raw, self.env)):
+            elif state.get(name) != server_digest(via_waker(expand(raw, self.env), WAKER_URL)):
                 register.append({"name": name, "why": "changed" if name in state else "not registered by apply"})
         remove, held = self._prunable(doc, state)
         wanted = merged_groups(doc["groups"])
@@ -868,7 +871,7 @@ class Control:
         if name in BUILTIN_NAMES:
             raise ControlError(400, f"{name} is built in")
         try:
-            server = expand(raw, self.env)
+            server = via_waker(expand(raw, self.env), WAKER_URL)
         except KeyError as e:
             raise ControlError(400, f"environment variable {e.args[0]} is not set") from None
         with self.lock:

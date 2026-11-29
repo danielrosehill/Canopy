@@ -128,6 +128,8 @@ services:
       CANOPY_POLICY_TOKEN: ${CANOPY_POLICY_TOKEN:-}
       CANOPY_LIFECYCLE_TOKEN: ${CANOPY_LIFECYCLE_TOKEN:-}   # opens only POST /v1/servers/{name}/ensure
       CANOPY_INSTANCE: ${CANOPY_INSTANCE:-}                 # the canopy.instance label value; default: project
+      # on_demand servers are registered on the gateway through the waker (component lifecycle)
+      CANOPY_WAKER_URL: ${CANOPY_WAKER_URL:-${CANOPY_LIFECYCLE_TOKEN:+http://waker:8095}}
       EMBED_PROVIDER: ${EMBED_PROVIDER:-}
       EMBED_FALLBACK: ${EMBED_FALLBACK:-}
       EMBED_QUERY_PROVIDER: ${EMBED_QUERY_PROVIDER:-}
@@ -227,9 +229,6 @@ services:
       CANOPY_TOKEN_DIR: /tokens
       CATALOGUE_URL: http://catalogue:3000
       FRONT_SERVERS: ${FRONT_SERVERS:-}
-      # Start a stopped on_demand server before a call (docs/mcp-lifecycle.md). Unset: calls go straight through.
-      CANOPY_API_URL: ${CANOPY_FRONT_API_URL:-http://api:8090}
-      CANOPY_LIFECYCLE_TOKEN: ${CANOPY_LIFECYCLE_TOKEN:-}
       HUB_CALL_TIMEOUT: ${HUB_CALL_TIMEOUT:-120}
     ports:
       - "${CANOPY_FRONT_BIND:-127.0.0.1}:${CANOPY_FRONT_PORT:-8070}:8070"
@@ -446,6 +445,29 @@ services:
 
   # Start and stop only, for the MCP lifecycle manager (docs/mcp-lifecycle.md). No reads, no create, no exec:
   # the manager reads through docker-proxy and checks ownership labels before every start or stop.
+  # Starts an on_demand MCP server on the first request from any client, then streams it through
+  # (src/canopy/waker.py). No Docker access, no admin token: it asks the API, with CANOPY_LIFECYCLE_TOKEN.
+  # Join it to the networks your MCP servers are on (overlay), as you do for the gateway.
+  waker:
+    <<: *canopy
+    profiles: [lifecycle]
+    command: ["python", "-m", "canopy.waker"]
+    env_file:
+      - path: ${CANOPY_AGENT_DATA:-${HOME}/canopy/agent-data}/secrets.env
+        required: false
+    environment:
+      CANOPY_CONFIG: /config
+      CANOPY_API_URL: http://api:8090
+      CANOPY_LIFECYCLE_TOKEN: ${CANOPY_LIFECYCLE_TOKEN:-}
+    volumes:
+      - ${CANOPY_AGENT_DATA:-${HOME}/canopy/agent-data}/config:/config:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8095/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 10s
+
   docker-control:
     logging: *logging
     image: tecnativa/docker-socket-proxy:3.4

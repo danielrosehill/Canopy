@@ -58,8 +58,8 @@ def load_token(api_dir: Path = API_DIR) -> str:
 class RequireToken(BaseHTTPMiddleware):
     """The API token opens every route. CANOPY_POLICY_TOKEN, if set, opens only the read-only
     group policy routes, for a client that enforces confirmation and should hold nothing more.
-    CANOPY_LIFECYCLE_TOKEN, if set, opens only `POST /v1/servers/{name}/ensure`: the front door holds it to
-    start a stopped server before a call (docs/mcp-lifecycle.md)."""
+    CANOPY_LIFECYCLE_TOKEN, if set, opens only `POST /v1/servers/{name}/ensure`: the waker holds it to
+    start a stopped server on its first request (docs/mcp-lifecycle.md)."""
 
     def __init__(self, app, token: str, policy_token: str = "", lifecycle_token: str = ""):
         super().__init__(app)

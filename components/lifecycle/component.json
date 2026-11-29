@@ -4,7 +4,8 @@
   "tier": "built-in",
   "profile": "lifecycle",
   "services": [
-    "docker-control"
+    "docker-control",
+    "waker"
   ],
   "needs": {
     "secrets": [

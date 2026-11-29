@@ -122,13 +122,8 @@ def test_registry_report_reads_every_project(monkeypatch):
 
 # --- step 2: the manager --------------------------------------------------------------------
 
-import asyncio  # noqa: E402
-
-import httpx  # noqa: E402
 import pytest  # noqa: E402
 
-from canopy.front import Front  # noqa: E402
-from canopy.hub import HubError  # noqa: E402
 
 
 class FakeDocker:
@@ -238,7 +233,7 @@ def test_reap_stops_only_idle_owned_on_demand_servers():
     assert m.reap() == ["w"] and d.posts == ["/containers/weather-mcp/stop?t=10"]
 
 
-# --- the narrow token and the front door ----------------------------------------------------------
+# --- the narrow token ----------------------------------------------------------
 
 def test_the_lifecycle_token_opens_only_ensure(monkeypatch):
     from starlette.applications import Starlette
@@ -260,36 +255,3 @@ def test_the_lifecycle_token_opens_only_ensure(monkeypatch):
     assert c.post("/v1/servers/w/stop", headers=life).status_code == 401
     assert c.get("/v1/status", headers=life).status_code == 401
     assert c.post("/v1/servers/w/stop", headers={"Authorization": "Bearer admin"}).status_code == 200
-
-
-def front_with(handler) -> tuple[Front, list[str]]:
-    seen = []
-
-    def wrapped(request):
-        seen.append(request.url.path)
-        return handler(request)
-    f = Front.__new__(Front)
-    f.api = httpx.AsyncClient(base_url="http://api", transport=httpx.MockTransport(wrapped),
-                              headers={"Authorization": "Bearer life"})
-    f.unmanaged = {}
-    return f, seen
-
-
-def test_front_asks_before_a_call_and_remembers_unmanaged_servers():
-    f, seen = front_with(lambda r: httpx.Response(200, json={"name": "x", "managed": False}))
-    asyncio.run(f._ensure_up("x"))
-    asyncio.run(f._ensure_up("x"))
-    assert seen == ["/v1/servers/x/ensure"]
-
-
-def test_front_stops_a_call_whose_server_did_not_start():
-    f, _ = front_with(lambda r: httpx.Response(504, json={"error": "w did not start within 5s"}))
-    with pytest.raises(HubError, match="did not start"):
-        asyncio.run(f._ensure_up("w"))
-
-
-def test_front_goes_ahead_when_the_api_is_away():
-    def down(request):
-        raise httpx.ConnectError("refused")
-    f, _ = front_with(down)
-    asyncio.run(f._ensure_up("w"))   # no error: the call proceeds as before

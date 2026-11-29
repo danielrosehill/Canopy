@@ -165,7 +165,7 @@ class Manager:
 
     Reads go through the read-only proxy (`get`); start and stop through a separate proxy that allows only
     those two calls (`post`, component `lifecycle`). Every action re-checks ownership first. `ensure_up` is
-    what the front door calls before each call_tool: it records the call, and starts an owned, stopped
+    what the waker calls on each request: it records the call, and starts an owned, stopped
     `on_demand` or `always` server. Anything not owned is left alone and reported as unmanaged, so a call to
     an ordinary server is never held up. `reap` stops owned `on_demand` servers idle for `idle_minutes`.
     """

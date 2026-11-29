@@ -1,14 +1,16 @@
 # MCP servers: registry and lifecycle
 
 Status (2026-11-29): steps 1-3 built, behind two optional components. `resources` (read-only Docker proxy)
-gives the registry and ownership report; `lifecycle` (a second proxy that allows only start and stop) gives the
-manager, start on call from the front door, and the idle reaper. Step 4 (defaults) is not built: `on_demand` is
+gives the registry and ownership report; `lifecycle` (a second proxy that allows only start and stop, and the
+waker) gives the manager, start on call from any client, and the idle reaper. Step 4 (defaults) is not built: `on_demand` is
 opt-in per server.
 
 ## Switching it on
 
 1. `COMPOSE_PROFILES=...,resources,lifecycle`, and `CANOPY_LIFECYCLE_TOKEN` (any long random string) in
-   `secrets.env`. The API and the front door both read it.
+   `secrets.env`. The API and the waker both read it; with it set, the API registers `on_demand` servers through
+   the waker (`CANOPY_WAKER_URL`, default `http://waker:8095`). Join the waker to the networks your MCP servers
+   are on, as the gateway is.
 2. For each server to manage: a `runtime` block in its `servers.json` entry, and the two labels on its container,
    in the compose file that defines it (then recreate it once):
 
@@ -86,10 +88,14 @@ reported, never stopped.
 
 It runs in the control API service, which already owns the instance's other operations.
 
-- **Start on call.** Before each `call_tool`, the front door asks the API to `ensure_up` the tool's server
-  (`POST /v1/servers/{name}/ensure`, with `CANOPY_LIFECYCLE_TOKEN`, which opens nothing else). A server the API
-  doesn't manage is remembered for 5 minutes and not asked about again; an API that doesn't answer lets the call
-  through as before. The manager starts the container (or process), waits for health and an MCP `initialize`,
+- **Start on call: the waker.** Clients don't all come through the front door: voice front ends, agents and
+  coding agents often call the gateway directly. So the start happens in the gateway's path. An `on_demand`
+  server is registered on the gateway at `http://waker:8095/<name>`, not at its own URL. The waker (no Docker
+  access, no admin token) asks the API to `ensure_up` the server on each request (`POST /v1/servers/{name}/ensure`,
+  with `CANOPY_LIFECYCLE_TOKEN`, which opens nothing else; a good answer is trusted for 30 s), then streams the
+  request through to the real URL, headers included. If the server went away since, it ensures again and retries
+  once. A start that times out is a 504 with the reason. Switching a server to or from `on_demand` changes its
+  registered URL, so `apply` registers it again once. The manager starts the container (or process), waits for health and an MCP `initialize`,
   then the call goes ahead. Concurrent calls wait on the same start. If `start_timeout_sec` passes, the call fails
   with a clear "server did not start" error.
 - **Stop when idle.** A reaper in the API checks every minute (`CANOPY_REAP_EVERY_SEC`). A server with `on_demand`
