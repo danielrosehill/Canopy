@@ -67,6 +67,8 @@ specific to the front door:
 3. After adding a server to the portal: disconnect and connect again, and tick it.
 4. Test: `test-claude-ai`. When it fails: `debug-claude-ai`.
 
+What a passing run looks like: [Seen working](../demos/README.md).
+
 ## 5. Other front ends
 
 Anything that speaks Streamable HTTP MCP can use the front door. A client you run yourself (Open WebUI, LibreChat,
