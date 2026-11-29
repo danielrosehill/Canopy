@@ -11,6 +11,8 @@ COPY --from=restic/restic:0.19.1 /usr/bin/restic /usr/local/bin/restic
 WORKDIR /app
 COPY pyproject.toml uv.lock README.md ./
 COPY src ./src
+# Component definitions: /v1/status groups resource use by them (src/canopy/resources.py).
+COPY components ./components
 RUN uv sync --frozen --no-dev
 
 ENV PATH="/app/.venv/bin:$PATH" \

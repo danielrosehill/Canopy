@@ -115,6 +115,7 @@ services:
   api:
     <<: *canopy
     command: ["python", "-m", "canopy.api"]
+    networks: [canopy, docker-read]   # docker-read: the read-only Docker proxy (component `resources`)
     healthcheck:
       <<: *mcp-health
       # /health, not a TCP connect: the port opens before the app can answer.
@@ -385,5 +386,22 @@ services:
     restart: unless-stopped
     networks: [canopy]
 
+  # Read-only Docker access for resource use in /v1/status (docs/components.md, "Resource use"). Lists
+  # containers, their stats, and host info; every write (POST, DELETE) is refused. Container inspect shows
+  # environment variables, so it sits on its own internal network that only `api` joins.
+  docker-proxy:
+    logging: *logging
+    image: tecnativa/docker-socket-proxy:3.4
+    profiles: [resources]
+    environment:
+      CONTAINERS: 1
+      INFO: 1
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    restart: unless-stopped
+    networks: [docker-read]
+
 networks:
   canopy:
+  docker-read:
+    internal: true

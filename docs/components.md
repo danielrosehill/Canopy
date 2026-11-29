@@ -1,6 +1,7 @@
 # Components
 
-Status (2026-11-29): step 1 built (definition files and `canopy components list`). The rest is design. Today the optional parts of the stack are compose
+Status (2026-11-29): steps 1 and 2 built (definition files, `canopy components list`, and resource use in
+`/v1/status` with the `resources` component). The rest is design. Today the optional parts of the stack are compose
 profiles (README, "Profiles"). This page promotes them to a first-class construct: a menu you can
 list, add and remove, with live resource use per component.
 
@@ -61,20 +62,37 @@ canopy components remove <name>     # stop its services and switch the profile o
 
 ## Resource use
 
-`GET /v1/status` gains a `resources` block, read from Docker through a read-only socket proxy:
+Switch on the `resources` component (`COMPOSE_PROFILES=...,resources`). `GET /v1/status` then has a
+`resources` block, read from Docker through a read-only socket proxy (service `docker-proxy`,
+`tecnativa/docker-socket-proxy` with `CONTAINERS` and `INFO` only):
 
 ```json
 {"resources": {
-  "total": {"mem_mb": 800, "cpu_pct": 3.1, "host_mem_mb": 16000},
+  "ok": true, "enabled": true, "project": "canopy", "measured_at": "2026-11-29T12:00:00+00:00",
+  "total": {"mem_mb": 830, "cpu_pct": 3.1, "host_mem_mb": 16000},
   "components": {
     "core":  {"mem_mb": 690, "services": {"api": 100, "toolbox": 75, "db": 150}},
     "voice": {"mem_mb": 110, "services": {"voice": 110}}
-  }
+  },
+  "unclaimed": {"my-sidecar": 30}
 }}
 ```
 
-Containers are grouped by their compose service and the component that owns it. A container no
-component claims is listed under `unclaimed`. The UI shows the same data as a pane.
+- Only containers of this compose project count (its project label, read from the api container's own
+  labels, or `CANOPY_COMPOSE_PROJECT`).
+- Containers are grouped by their compose service and the component that lists it: shipped definitions
+  are in the image, and `local` ones come from `components/` in the agent data or overlay. Replicas add up.
+  A service no component claims is listed under `unclaimed`, which is where an overlay's own services go.
+- Memory is what `docker stats` shows (usage minus inactive file cache). `cpu_pct` is in percent of one
+  core, summed, as `docker stats` shows it.
+- Measured at most every `CANOPY_RESOURCES_TTL` seconds (default 30), since a stats read takes about a
+  second per container.
+- Without the component: `{"ok": true, "enabled": false, "reason": ...}`. It is information, not health,
+  so it never changes the top-level `ok`.
+- The proxy is on its own internal network, `docker-read`, which only `api` joins. A container inspect
+  shows environment variables, so no other container can reach it. Writes are refused.
+
+The UI will show the same data as a pane (step 5).
 
 ## Planned built-in: `agents`
 

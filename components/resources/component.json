@@ -1,0 +1,16 @@
+{
+  "name": "resources",
+  "summary": "Read-only Docker socket proxy: memory and CPU per component in /v1/status",
+  "tier": "built-in",
+  "profile": "resources",
+  "services": [
+    "docker-proxy"
+  ],
+  "needs": {
+    "secrets": [],
+    "components": []
+  },
+  "ram_estimate_mb": 20,
+  "tested": false,
+  "docs": "docs/components.md"
+}

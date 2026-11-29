@@ -28,6 +28,7 @@ from .backup import BackupError, Backups
 from . import store
 from .control import Control, ControlError, write_secret
 from .embedder import Embedder, EmbedError
+from .resources import Resources
 from .storage import DEFAULT_EXPIRES, MAX_BYTES, Storage
 from .usercontext import ContextError, UserContext
 
@@ -390,6 +391,7 @@ def main() -> None:
     backups = Backups(db)
     storage.prepare()
     control.extra_checks["storage"] = storage.check
+    control.resources = Resources().report
     jobs = sched.CatalogueJobs(db, control._tool_text)
     context = UserContext(on_change=lambda: jobs.reindex_user_context())
     try:

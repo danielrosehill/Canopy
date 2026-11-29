@@ -469,6 +469,7 @@ class Control:
         self.lock = threading.RLock()
         self.last_apply: dict | None = None
         self.extra_checks: dict[str, Callable[[], dict]] = {}   # parts /v1/status reports, set by `api`
+        self.resources: Callable[[], dict] | None = None        # resource use for /v1/status, set by `api`
         self._mcp = gw.McpClient(f"{gw.GATEWAY_URL}/mcp", timeout=10, name="canopy-status")
         self._gateway: tuple[str, Gateway] | None = None   # one client per admin token, not one per call
         self._gateway_lock = threading.Lock()
@@ -1184,8 +1185,14 @@ class Control:
             except Exception as e:  # noqa: BLE001 - one broken part must not hide the others
                 return {"ok": False, "error": str(e)[:300]}
 
-        with ThreadPoolExecutor(len(checks)) as pool:
+        with ThreadPoolExecutor(len(checks) + 1) as pool:
+            # Resource use is information, not health: it is measured alongside and never changes `ok`.
+            usage = pool.submit(run, self.resources) if self.resources else None
             results = dict(zip(checks, pool.map(run, checks.values())))
+            resources = usage.result() if usage else None
         if self.last_apply and not self.last_apply["ok"]:
             results["apply"] = {"ok": False, "failures": self.last_apply["failures"]}
-        return {"ok": all(r["ok"] for r in results.values()), "components": results}
+        out = {"ok": all(r["ok"] for r in results.values()), "components": results}
+        if resources is not None:
+            out["resources"] = resources
+        return out
