@@ -1,6 +1,6 @@
 ---
 name: debug-claude-ai
-description: Work out why claude.ai (web, desktop or mobile) cannot reach Canopy through a custom connector, or reaches it and misses skills or tools, by checking the chat, the connector and each hop to the server. Use on "claude.ai can't see Canopy", "my connector isn't working", "debug claude.ai connectivity", "Claude says there's no skill".
+description: Work out why claude.ai (web, desktop or mobile) cannot reach Canopy through a custom connector, or reaches it and misses skills or tools or calls the wrong one, by checking the chat, the connector and each hop to the server. Use on "claude.ai can't see Canopy", "my connector isn't working", "debug claude.ai connectivity", "Claude says there's no skill".
 ---
 
 # Debug claude.ai connectivity
@@ -51,6 +51,12 @@ Behind a front door this is never needed: its tool list is always the same five.
 
 If the chat used the connector and still failed, or the log shows errors: `references/hosted-client-checks.md`,
 steps 2 and 3.
+
+## 5b. It reached Canopy and did the wrong thing
+
+If the chat called a tool that worked but hit the wrong target (another site's printer, the wrong account or
+inventory), the connection is fine and the error it reports is about the wrong target:
+`references/wrong-tool.md`.
 
 ## 6. Finish
 

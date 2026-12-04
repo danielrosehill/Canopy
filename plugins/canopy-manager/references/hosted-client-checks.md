@@ -67,4 +67,5 @@ For a Cloudflare portal (`/accounts/<id>/access/ai-controls/mcp/...`, token with
 
 Write what was wrong and what fixed it where the deployment keeps its notes (an ops log, a docs page). A hosted
 client failure is usually one of four things: wrong connector in the chat, stale tool list, consent without the
-server, or a token the front door does not know. Say which.
+server, or a token the front door does not know. Say which. A fifth looks like one of these and is not: the call
+worked but went to a look-alike tool (`wrong-tool.md`).

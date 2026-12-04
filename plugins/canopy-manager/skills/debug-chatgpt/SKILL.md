@@ -1,6 +1,6 @@
 ---
 name: debug-chatgpt
-description: Work out why ChatGPT cannot reach Canopy, or reaches it and does the wrong thing ("no skill for X", a tool it should have, an empty answer), by driving the user's browser and checking each hop to the server. Use on "ChatGPT can't see my tools", "ChatGPT says there's no skill", "debug ChatGPT connectivity", "the ChatGPT connector isn't working".
+description: Work out why ChatGPT cannot reach Canopy, or reaches it and does the wrong thing (a look-alike tool from another server, "no skill for X", a tool it should have, an empty answer), by driving the user's browser and checking each hop to the server. Use on "ChatGPT can't see my tools", "ChatGPT says there's no skill", "debug ChatGPT connectivity", "the ChatGPT connector isn't working".
 ---
 
 # Debug ChatGPT connectivity
@@ -65,6 +65,12 @@ connect. Symptoms: ChatGPT describes tools that changed or misses new ones, whil
 
 If the chat used the right app and still failed, or the log shows errors: `references/hosted-client-checks.md`,
 steps 2 and 3.
+
+## 5b. It reached Canopy and did the wrong thing
+
+If the chat called a tool that worked but hit the wrong target (another site's printer, the wrong account or
+inventory), the connection is fine and the error it reports is about the wrong target:
+`references/wrong-tool.md`.
 
 ## 6. Finish
 
