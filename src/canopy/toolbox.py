@@ -48,11 +48,17 @@ _cache_lock = threading.Lock()
 _cache: dict = {"tools": None, "at": 0.0}
 
 
-def _all_tools() -> list[dict]:
+def _all_tools(fresh: bool = False) -> list[dict]:
+    """The gateway's tools, cached for CACHE_TTL. fresh=True re-reads now and refills the cache,
+    falling back to the cached list only if the gateway cannot be reached."""
     with _cache_lock:
-        if _cache["tools"] is None or time.time() - _cache["at"] >= CACHE_TTL:
-            _cache.update(tools=[t for t in _client.tools() if not t["name"].startswith(SELF_PREFIX)
-                                 and t["name"] not in gw.ADMIN_TOOLS], at=time.time())
+        if fresh or _cache["tools"] is None or time.time() - _cache["at"] >= CACHE_TTL:
+            try:
+                _cache.update(tools=[t for t in _client.tools() if not t["name"].startswith(SELF_PREFIX)
+                                     and t["name"] not in gw.ADMIN_TOOLS], at=time.time())
+            except Exception:  # noqa: BLE001 — a stale list beats none when one is cached
+                if _cache["tools"] is None:
+                    raise
         return _cache["tools"]
 
 
@@ -118,7 +124,10 @@ def describe_tools(names: list[str]) -> str:
     """Full definitions (description and JSON input schema) for up to 10 named tools."""
     if len(names) > 10:
         return "error: max 10 tools per call"
-    by_name = {t["name"]: t for t in _all_tools()}
+    # Always fresh: this is the call whose answer an agent builds arguments from, and a cached
+    # copy kept serving the old schema for up to CACHE_TTL after `canopy refresh`. A full
+    # re-list costs ~35 ms against a gateway of ~1,200 tools (measured 2026-12-04).
+    by_name = {t["name"]: t for t in _all_tools(fresh=True)}
     return json.dumps([by_name.get(norm(n)) or {"name": n, "error": "unknown tool"} for n in names], indent=2)
 
 

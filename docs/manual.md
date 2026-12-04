@@ -164,6 +164,11 @@ are fetched only if it asks for them, so a long reference costs nothing until it
 **3. Follow it,** or call the tool. A tool not in the agent's list goes through
 `toolbox__call_tool(name, arguments)`. `catalogue__read` on a `tool:` id gives its schema.
 
+The toolbox caches the gateway's tool list for `TOOLBOX_CACHE_TTL` seconds (default 300) for `list_servers` and
+`list_tools`. `describe_tools` always reads the gateway fresh (about 35 ms for ~1,200 tools), so after
+`canopy refresh NAME` an agent sees the new schema at once; it falls back to the cached list only if the gateway
+is down.
+
 ### Reading a search reply
 
 | Field | Means |

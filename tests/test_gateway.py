@@ -1,3 +1,6 @@
+import asyncio
+import time
+
 import pytest
 
 from canopy import gateway as gw
@@ -46,5 +49,29 @@ def test_the_toolbox_does_not_list_an_admin_tool(monkeypatch):
     monkeypatch.setattr(toolbox._client, "tools", lambda: [{"name": "catalogue__embed"}, {"name": "a__b"}])
     toolbox._cache.update(tools=None, at=0.0)
     assert [t["name"] for t in toolbox._all_tools()] == ["a__b"]
+    toolbox._cache.update(tools=None, at=0.0)
+
+
+def test_describe_tools_reads_the_gateway_fresh_not_the_cache(monkeypatch):
+    # After `canopy refresh`, describe_tools kept serving the old description for up to
+    # TOOLBOX_CACHE_TTL (2026-12-04). It must re-read; list_tools may stay cached.
+    import json
+    from canopy import toolbox
+    toolbox._cache.update(tools=[{"name": "a__b", "description": "old"}], at=time.time())
+    monkeypatch.setattr(toolbox._client, "tools", lambda: [{"name": "a__b", "description": "new"}])
+    out = json.loads(asyncio.run(toolbox.describe_tools(["a__b"])))
+    assert out[0]["description"] == "new"
+    toolbox._cache.update(tools=None, at=0.0)
+
+
+def test_describe_tools_falls_back_to_the_cache_when_the_gateway_is_down(monkeypatch):
+    import json
+    from canopy import toolbox
+    toolbox._cache.update(tools=[{"name": "a__b", "description": "cached"}], at=time.time())
+    def down():
+        raise ConnectionError("gateway down")
+    monkeypatch.setattr(toolbox._client, "tools", down)
+    out = json.loads(asyncio.run(toolbox.describe_tools(["a__b"])))
+    assert out[0]["description"] == "cached"
     toolbox._cache.update(tools=None, at=0.0)
 
