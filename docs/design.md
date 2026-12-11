@@ -326,8 +326,7 @@ The goal is the fewest tokens between a task and the right skill. In order of ex
 ## Storage
 
 [Versity Gateway](https://github.com/versity/versitygw) (versitygw, Apache-2.0), pinned at v1.12.0, in the
-`storage` profile: one Go process serving a folder as S3 (POSIX backend), 12 MiB of RAM at idle and a 39 MB image
-(measured 2026-12-11). Objects are plain files under
+`storage` profile: one Go process serving a folder as S3 (POSIX backend). Objects are plain files under
 `data/storage/objects/<bucket>/<key>`, so an agent or a backup can read them without S3; old versions live in
 `data/storage/versions`. It was chosen for its API: it is built around S3 compatibility and publishes where it differs
 from AWS (object ACLs and SigV2, neither used here). MinIO's community edition is no longer an option: images stopped

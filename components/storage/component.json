@@ -10,7 +10,7 @@
     "secrets": [],
     "components": []
   },
-  "ram_estimate_mb": 30,
+  "ram_estimate_mb": 60,
   "tested": true,
   "docs": "README.md"
 }
