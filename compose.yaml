@@ -139,7 +139,6 @@ services:
       CANOPY_PROFILES: ${COMPOSE_PROFILES:-}         # turns on what a component needs here, e.g. memory's jobs
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-canopy}   # dumps and restores both databases
       CANOPY_STORAGE_PUBLIC_URL: ${CANOPY_STORAGE_PUBLIC_URL:-http://127.0.0.1:${CANOPY_STORAGE_PORT:-3900}}
-      CANOPY_STORAGE_CAPACITY_GB: ${CANOPY_STORAGE_CAPACITY_GB:-10}
       CANOPY_STAGE_MAX_MB: ${CANOPY_STAGE_MAX_MB:-256}
       CANOPY_ALERT_WEBHOOK: ${CANOPY_ALERT_WEBHOOK:-}
       CANOPY_TOOL_REFRESH: ${CANOPY_TOOL_REFRESH:-false}
@@ -229,6 +228,36 @@ services:
         condition: service_healthy
     volumes:
       - ${CANOPY_DATA:-${HOME}/canopy/data}/api:/api:ro
+
+  # Inbox (docs/inbox.md): share files, links and text from a phone (PWA share target) or any browser to
+  # agents. Web app on 3010 (publish it, behind your tunnel or proxy); MCP on 3000, stack network only:
+  # register it in servers.json as `inbox` at http://inbox:3000/mcp. Needs `storage` and INBOX_TOKEN.
+  inbox:
+    <<: *canopy
+    profiles: [inbox]
+    command: ["python", "-m", "canopy.inbox", "serve"]
+    healthcheck: *mcp-health
+    environment:
+      <<: *canopy-db
+      INBOX_ASR_URLS: ${INBOX_ASR_URLS:-}          # OpenAI-compatible /v1 bases, tried in order, each optionally #model
+      INBOX_ASR_MODEL: ${INBOX_ASR_MODEL:-whisper-1}
+      INBOX_MAX_MB: ${INBOX_MAX_MB:-512}
+      INBOX_COOKIE_SECURE: ${INBOX_COOKIE_SECURE:-true}   # false only to try it over plain http on one machine
+      CANOPY_STORAGE_URL: ${CANOPY_STORAGE_URL:-http://storage:3900}   # another S3: docs/inbox.md
+      CANOPY_STORAGE_PUBLIC_URL: ${CANOPY_STORAGE_PUBLIC_URL:-http://127.0.0.1:${CANOPY_STORAGE_PORT:-3900}}
+    env_file:                                      # INBOX_TOKEN, and INBOX_ASR_KEY for a hosted endpoint
+      - path: ${CANOPY_AGENT_DATA:-${HOME}/canopy/agent-data}/secrets.env
+        required: false
+    ports:
+      - "${CANOPY_INBOX_BIND:-127.0.0.1}:${CANOPY_INBOX_PORT:-3010}:3010"
+    volumes:
+      - ${CANOPY_DATA:-${HOME}/canopy/data}/storage-secrets:/storage-secrets:ro
+    depends_on:
+      db:
+        condition: service_healthy
+      storage:
+        condition: service_started
+        required: false   # off when the inbox uses an S3 store of your own
 
   ui:
     <<: *canopy
@@ -393,17 +422,25 @@ services:
     depends_on:
       - google-workspace
 
-  # S3-compatible staging. Unmodified, and it has no shell, so `api` bootstraps it on first use.
+  # S3 storage: SeaweedFS, unmodified. `api` writes its identity file first, then sets up buckets on first use.
   storage:
     logging: *logging
-    image: dxflrs/garage:v2.5.0
+    image: chrislusf/seaweedfs:4.57
     profiles: [storage]
+    command: >-
+      server -dir=/data -ip=storage -ip.bind=0.0.0.0 -master.volumeSizeLimitMB=1024 -volume.max=${CANOPY_STORAGE_VOLUMES:-100}
+      -filer -s3 -s3.port=3900 -s3.config=/secrets/seaweedfs.json
     ports:
       - "${CANOPY_STORAGE_BIND:-127.0.0.1}:${CANOPY_STORAGE_PORT:-3900}:3900"
     volumes:
-      - ./config/garage.toml:/etc/garage.toml:ro
-      - ${CANOPY_DATA:-${HOME}/canopy/data}/storage:/var/lib/garage
+      - ${CANOPY_DATA:-${HOME}/canopy/data}/storage:/data
       - ${CANOPY_DATA:-${HOME}/canopy/data}/storage-secrets:/secrets:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO /dev/null http://127.0.0.1:3900/healthz || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
     depends_on:
       api:
         condition: service_healthy

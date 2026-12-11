@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Canopy Inbox</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg">
+<meta name="theme-color" content="#2f5d50">
+<style>
+  :root { --ink:#1c2b33; --bg:#f4f1ea; --accent:#2f5d50; --muted:#6b7a80; }
+  * { box-sizing: border-box; }
+  body { font: 16px system-ui, sans-serif; background: var(--bg); color: var(--ink); margin: 0; }
+  header { background: var(--accent); color: #fff; padding: 14px 18px; font-weight: 600; }
+  main { max-width: 680px; margin: 0 auto; padding: 14px; }
+  .card { background: #fff; border-radius: 14px; padding: 14px; margin-bottom: 14px; box-shadow: 0 1px 6px #0001; }
+  textarea, input[type=text] { font: inherit; width: 100%; padding: 10px; border-radius: 10px; border: 1px solid #ccd; }
+  textarea { min-height: 90px; resize: vertical; }
+  .row { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; align-items: center; }
+  button, label.btn { font: inherit; padding: 10px 14px; border-radius: 10px; border: 0; background: var(--accent);
+    color: #fff; cursor: pointer; }
+  button.ghost { background: #e6ece9; color: var(--ink); }
+  .note { padding: 10px 14px; border-radius: 10px; margin-bottom: 12px; }
+  .ok { background: #dcefe4; } .err { background: #f6dcdc; }
+  h2 { font-size: 15px; color: var(--muted); margin: 20px 4px 8px; text-transform: uppercase; letter-spacing: .04em; }
+  .item .meta { color: var(--muted); font-size: 13px; }
+  .item p { white-space: pre-wrap; overflow-wrap: anywhere; margin: 6px 0; }
+  .item a { color: var(--accent); overflow-wrap: anywhere; }
+  .status { font-size: 12px; padding: 2px 8px; border-radius: 99px; background: #eef; margin-left: 6px; }
+  .status.failed { background: #f6dcdc; } .status.ready { background: #dcefe4; }
+  #files-chosen { color: var(--muted); font-size: 14px; }
+</style>
+</head>
+<body>
+<header>Canopy Inbox</header>
+<main>
+  <div id="notice"></div>
+  <form id="send" class="card">
+    <textarea name="text" placeholder="Text or a link for your agents"></textarea>
+    <div class="row">
+      <label class="btn ghost" style="background:#e6ece9;color:var(--ink)">Add files
+        <input type="file" name="files" multiple hidden id="file-input"></label>
+      <span id="files-chosen"></span>
+      <span style="flex:1"></span>
+      <button type="submit">Send</button>
+    </div>
+  </form>
+
+  <h2>From your agents</h2>
+  <div id="out"><p class="meta">Nothing yet.</p></div>
+
+  <h2>Sent</h2>
+  <div id="in"><p class="meta">Nothing yet.</p></div>
+</main>
+<script>
+const H = { "X-Canopy-Inbox": "1" };
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js");
+
+const params = new URLSearchParams(location.search);
+const notice = document.getElementById("notice");
+function note(text, ok) { notice.innerHTML = ""; const d = document.createElement("div");
+  d.className = "note " + (ok ? "ok" : "err"); d.textContent = text; notice.append(d); }
+if (params.get("shared")) note("Sent to your inbox.", true);
+if (params.get("error")) note("Not sent: " + params.get("error"), false);
+if (params.get("share") === "retry") note("This browser had not set up the app yet. Share it again now.", false);
+if ([...params].length) history.replaceState(null, "", "/");
+
+const input = document.getElementById("file-input");
+input.addEventListener("change", () => {
+  document.getElementById("files-chosen").textContent = input.files.length ? input.files.length + " file(s)" : "";
+});
+
+document.getElementById("send").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const form = new FormData(e.target);
+  form.set("source", "page");
+  const button = e.target.querySelector("button[type=submit]");
+  button.disabled = true; button.textContent = "Sending…";
+  try {
+    const r = await fetch("/api/items", { method: "POST", body: form, headers: H, credentials: "same-origin" });
+    if (r.status === 401) { location.href = "/login"; return; }
+    const out = await r.json();
+    if (!r.ok) throw new Error(out.error || r.status);
+    e.target.reset(); document.getElementById("files-chosen").textContent = "";
+    note("Sent to your inbox.", true); load();
+  } catch (err) { note("Not sent: " + err.message, false); }
+  button.disabled = false; button.textContent = "Send";
+});
+
+function el(tag, text, cls) { const e = document.createElement(tag); if (text) e.textContent = text;
+  if (cls) e.className = cls; return e; }
+
+function wrap(tag, child, cls) { const e = el(tag, null, cls); e.append(child); return e; }
+
+function render(item, outgoing) {
+  const card = el("div", null, "card item");
+  const meta = el("div", new Date(item.created_at).toLocaleString(), "meta");
+  meta.append(el("span", item.status, "status " + item.status));
+  card.append(meta);
+  if (item.title) card.append(el("strong", item.title));
+  if (item.body) card.append(el("p", item.body));
+  if (item.url) { const a = el("a", item.link_title || item.url); a.href = item.url; a.target = "_blank";
+    a.rel = "noopener"; card.append(wrap("p", a)); }
+  for (const f of item.files || []) { const a = el("a", `${f.name} (${Math.ceil(f.bytes / 1024)} KB)`);
+    a.href = f.url; a.target = "_blank"; a.rel = "noopener"; card.append(wrap("p", a)); }
+  if (item.transcript) card.append(el("p", "🗣 " + item.transcript));
+  if (item.error) card.append(el("p", item.error, "meta"));
+  if (outgoing) { const b = el("button", "Done", "ghost");
+    b.onclick = async () => { await fetch(`/api/items/${item.id}/done`, { method: "POST", headers: H }); load(); };
+    card.append(wrap("div", b, "row")); }
+  return card;
+}
+
+async function load() {
+  for (const [dir, box] of [["out", "out"], ["in", "in"]]) {
+    const r = await fetch(`/api/items?direction=${dir}`, { headers: H, credentials: "same-origin" });
+    if (r.status === 401) { location.href = "/login"; return; }
+    const items = await r.json(); const target = document.getElementById(box);
+    target.innerHTML = "";
+    if (!items.length) target.append(el("p", "Nothing yet.", "meta"));
+    for (const it of items) target.append(render(it, dir === "out"));
+  }
+}
+load(); setInterval(load, 15000);
+</script>
+</body>
+</html>

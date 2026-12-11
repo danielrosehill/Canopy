@@ -6,7 +6,7 @@ description: Put a local file in Canopy's staging store and get a presigned URL.
 # Stage a file
 
 Needs the `storage` profile. Add `storage` to `COMPOSE_PROFILES`, run `canopy up`, and the first stage sets
-Garage up, so there is nothing else to configure.
+SeaweedFS up, so there is nothing else to configure.
 
 ```bash
 canopy stage report.pdf                        # a URL for anything outside the stack, valid for 1 hour

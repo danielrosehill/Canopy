@@ -295,9 +295,9 @@ sequenceDiagram
     Note over S: Objects expire after a day
 ```
 
-In Canopy this is the `storage` profile: Garage, a `transient` bucket with a 1-day expiry, and `canopy stage FILE`.
+In Canopy this is the `storage` profile: SeaweedFS, a `transient` bucket with a 1-day expiry (more buckets, versioned or
+expiring, in `storage.json`), and `canopy stage FILE`.
 
 Two limits today. Staging posts the file to the control API, so a remote device needs the API token and a
-route to the API, not only its connector. And Garage accepted the expiry rule, but no deletion has been
-observed yet, which is why the `storage-expiry` job checks for overdue objects. See
+route to the API, not only its connector. And the store runs expiry in the background and reports nothing about it, which is why the `storage-expiry` job checks for overdue objects. See
 [Storage](architecture.md#storage).

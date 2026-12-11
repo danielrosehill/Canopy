@@ -32,7 +32,7 @@ Learned from earlier skill indexes that failed:
 | `api` | Control API, scheduler, dashboard | core | Postgres |
 | `seed` | One-shot: asks the API to apply the config | core | None |
 | `ollama` | Local embeddings, model pulled on first start | `search` | `data/ollama` |
-| `storage` | Garage: S3-compatible staging | `storage` | `data/storage` |
+| `storage` | SeaweedFS: S3 storage | `storage` | `data/storage` |
 | `memory` | General memory, MCP and API | `memory` | Postgres |
 | `cli` | Alpine image holding the CLIs that skills use | core | `agent-data/cli` |
 | `cache` | Valkey | `cache` | None |
@@ -325,25 +325,35 @@ The goal is the fewest tokens between a task and the right skill. In order of ex
 
 ## Storage
 
-[Garage](https://garagehq.deuxfleurs.fr), pinned at v2.5.0, in the `storage` profile. MinIO's community
-edition is no longer an option: images stopped in October 2025 and the repo is archived.
+[SeaweedFS](https://github.com/seaweedfs/seaweedfs) (Apache-2.0), pinned at 4.57, in the `storage` profile, one
+`weed server` process (master, volume, filer and S3 gateway). MinIO's community edition is no longer an option: images
+stopped in October 2025 and the repo was archived on 2026-04-24.
 
-Tested on 2026-11-05 against SeaweedFS 4.52, which also passed every functional test. Garage won on size:
-6 MiB of RAM at idle against 72 MiB, and a 69 MB image against 780 MB, for what is a small staging
-store. It runs as a separate unmodified container, so its licence (AGPL-3.0, to be confirmed) does not
-touch Canopy's MIT.
+**History.** On 2026-11-05 Garage v2.5.0 was chosen over SeaweedFS 4.52; both passed every functional test, and Garage
+won on size (6 MiB of RAM at idle against 72 MiB, a 69 MB image against 780 MB) for what was then a small staging
+store. On 2026-12-11 storage stopped being only staging: context files want **versioning**, and households want per-user
+access and a console. Garage has no versioning or object lock, so the profile moved to SeaweedFS (about 110 MiB of RAM
+at idle, measured 2026-12-11). An install that ran Garage keeps its key; the staged objects themselves are not carried
+over, which is fine for transient buckets (copy anything else first, e.g. `rclone copy`).
 
-- **Bootstrap.** The image has no shell, so the `api` service does the layout, buckets and keys
-  through Garage's admin API, on first use. `api` also writes Garage's two secrets, so `storage` starts
-  after it. `tests/contract/storage.sh` proves this on the real image, in CI.
-- **Region.** Set `s3_region = "us-east-1"`, or presigned URLs from standard clients fail.
-- **Host.** A presigned URL only works for the hostname it was signed with, on both stores tested. So
-  `/v1/storage/stage` takes the audience (a stack service, or a remote client) and signs for that
-  name.
-- **Expiry.** A transient bucket has a lifecycle rule. Garage accepted the rule and returned it, but no
-  deletion has been observed yet: its worker runs daily, so a test cannot wait for it. The `storage-expiry`
-  job fails if an object outlives its rule by more than 2 days, and that failure path is tested.
-- **Console.** Garage has none. The dashboard shows buckets and use.
+- **Bootstrap.** `api` makes the key (`data/storage-secrets/s3.json`) and writes the identity file SeaweedFS reads at
+  start (`seaweedfs.json`, `-s3.config`), so `storage` starts after `api`. Buckets, versioning and expiry rules are
+  set through the S3 API on first use, and again whenever `storage.json` changes. `tests/contract/storage.sh` proves
+  this on the real image, in CI.
+- **Buckets.** `agent-data/config/storage.json` lists them: `expire_days` makes a bucket transient, `versioned: true`
+  keeps every version. Default: one `transient` bucket with a 1-day expiry.
+- **Region.** SeaweedFS accepts any; Canopy signs with `us-east-1`, which standard clients default to.
+- **Host.** A presigned URL only works for the hostname it was signed with (checked 2026-12-11: wrong host gives 403).
+  So `/v1/storage/stage` takes the audience (a stack service, or a remote client) and signs for that name.
+- **Expiry.** A transient bucket has a lifecycle rule, read back after it is set. The `storage-expiry` job fails if an
+  object outlives its rule by more than 2 days, and that failure path is tested.
+- **Volumes.** Each bucket is a SeaweedFS collection that takes its own volumes. `-volume.max=0` sizes the count
+  from free disk, which on a small machine left the second bucket with none (500 on write, seen in CI 2026-12-11).
+  The cap is fixed instead, `CANOPY_STORAGE_VOLUMES` (default 100); volumes are sparse files, not preallocated.
+- **Use.** The S3 API has no totals, so `canopy buckets` counts objects and bytes by listing. Fine at staging and
+  household sizes; a very large bucket makes it slow.
+- **Console.** SeaweedFS ships an admin UI (`weed admin`); Canopy does not run it by default. The dashboard shows
+  buckets and use.
 
 ## Memory
 

@@ -207,7 +207,7 @@ Then hand the id to your agent with `/skill <id>` from the Canopy connector:
 | --- | --- | --- | --- |
 | (none) | gateway, Postgres, catalogue, toolbox, API, seed, cli | Always | Yes |
 | `search` | Ollama with bge-m3, with `EMBED_PROVIDER=local` | Yes | Not yet |
-| `storage` | Garage: S3-compatible staging, `canopy stage FILE` | Yes | Yes |
+| `storage` | SeaweedFS: S3 storage with versioning and expiry, `canopy stage FILE` | Yes | Yes |
 | `ui` | Web UI | No | Yes |
 | `tunnel` | Cloudflare Tunnel | No | Not yet |
 | `tailnet` | Tailscale sidecar | No | Not yet |
@@ -215,6 +215,7 @@ Then hand the id to your agent with `/skill <id>` from the Canopy connector:
 | `voice` | [Voice front end](docs/voice.md) on Pipecat: a tool group per speaker, confirmation in code | No | Yes |
 | `agents` | [Agents](docs/agents.md) on Agno AgentOS: webhook and scheduled agents, each a mounted module with its own tool group | No | Yes |
 | `lifecycle` | [MCP lifecycle](docs/mcp-lifecycle.md): start owned servers on call, stop them when idle. Needs `resources` and `CANOPY_LIFECYCLE_TOKEN` | No | Yes |
+| `inbox` | [Inbox](docs/inbox.md): share files, links, text and voice notes from a phone or browser to agents (PWA share target, transcription, MCP) | No | CI only |
 | `memory` | [Memory](docs/memory.md): namespaced memories for agents, hybrid recall over Postgres with pgvector, MCP and API | No | CI only |
 | `resources` | Read-only Docker socket proxy: memory and CPU per component in `GET /v1/status` ([components](docs/components.md#resource-use)) | No | Yes |
 | `guard` | [Guard](docs/guard.md): read-only checkouts, local hooks and CI checks that keep contributors' private terms and user data out of this repo. No containers: on in maintainer mode | No | CI only |

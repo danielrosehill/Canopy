@@ -1,0 +1,20 @@
+{
+  "name": "inbox",
+  "summary": "Share files, links, text and voice notes from a phone or browser to agents",
+  "tier": "built-in",
+  "profile": "inbox",
+  "services": [
+    "inbox"
+  ],
+  "needs": {
+    "secrets": [
+      "INBOX_TOKEN"
+    ],
+    "components": [
+      "storage"
+    ]
+  },
+  "ram_estimate_mb": 120,
+  "tested": false,
+  "docs": "docs/inbox.md"
+}

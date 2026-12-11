@@ -32,7 +32,7 @@ def test_lifecycle_round_trip():
 
 @pytest.fixture
 def store(tmp_path):
-    s = storage.Storage(secrets_dir=tmp_path / "s", config=tmp_path, admin_url="http://a", s3_url="http://s3",
+    s = storage.Storage(secrets_dir=tmp_path / "s", config=tmp_path, s3_url="http://s3",
                         public_url="http://public:9000")
     s.prepare()
     s.ready = json.dumps(s.buckets_config(), sort_keys=True)
@@ -46,12 +46,68 @@ def store(tmp_path):
     return s
 
 
-def test_prepare_keeps_existing_secrets(store):
-    before = (store.dir / "admin_token").read_text()
-    store.prepare()
-    assert (store.dir / "admin_token").read_text() == before
-    assert len((store.dir / "rpc_secret").read_text().strip()) == 64
-    assert (store.dir / "rpc_secret").stat().st_mode & 0o077 == 0
+def test_prepare_makes_a_key_and_gives_it_to_seaweedfs(tmp_path):
+    s = storage.Storage(secrets_dir=tmp_path / "s", config=tmp_path)
+    s.prepare()
+    key = json.loads((s.dir / "s3.json").read_text())
+    ident = json.loads((s.dir / "seaweedfs.json").read_text())["identities"][0]
+    assert ident["credentials"] == [{"accessKey": key["key"], "secretKey": key["secret"]}]
+    assert "Admin" in ident["actions"]
+    for name in ("s3.json", "seaweedfs.json"):
+        assert (s.dir / name).stat().st_mode & 0o077 == 0
+    assert s.dir.stat().st_mode & 0o777 == 0o711   # the store can reach its file, nobody can list the folder
+    s.prepare()
+    assert json.loads((s.dir / "s3.json").read_text()) == key
+
+
+def test_prepare_keeps_a_key_from_before(tmp_path):
+    """An install that ran Garage keeps its key: the identity file is written from it."""
+    (tmp_path / "s").mkdir()
+    (tmp_path / "s" / "s3.json").write_text(json.dumps({"key": "GKold", "secret": "sec"}))
+    s = storage.Storage(secrets_dir=tmp_path / "s", config=tmp_path)
+    s.prepare()
+    ident = json.loads((s.dir / "seaweedfs.json").read_text())["identities"][0]
+    assert ident["credentials"][0]["accessKey"] == "GKold"
+
+
+def test_bucket_is_made_versioned_and_expiring(store):
+    def handler(request):
+        store.sent.append(request)
+        if request.method == "GET" and "lifecycle" in request.url.query.decode():
+            return httpx.Response(200, text=storage.lifecycle_xml(1))
+        if request.method == "HEAD":
+            return httpx.Response(200 if request.url.path == "/old" else 404)
+        return httpx.Response(200)
+    store.http = httpx.Client(transport=httpx.MockTransport(handler))
+    store._bucket({"name": "t", "expire_days": 1, "versioned": True})
+    def sub(r):
+        q = dict(p.split("=", 1) for p in r.url.query.decode().split("&"))
+        return next((k for k in ("versioning", "lifecycle") if k in q), "")
+    calls = [(r.method, r.url.path, sub(r)) for r in store.sent]
+    assert calls[:2] == [("HEAD", "/t", ""), ("PUT", "/t", "")]
+    assert ("PUT", "/t", "versioning") in calls and ("PUT", "/t", "lifecycle") in calls
+    store.sent.clear()
+    store._bucket({"name": "old"})   # already there: looked at, not made again
+    assert [(r.method, r.url.path) for r in store.sent] == [("HEAD", "/old")]
+
+
+def test_a_bucket_owned_by_someone_else_is_refused(store):
+    store.http = httpx.Client(transport=httpx.MockTransport(
+        lambda r: httpx.Response(404) if r.method == "HEAD"
+        else httpx.Response(409, text="<Error><Code>BucketAlreadyExists</Code></Error>")))
+    with pytest.raises(ControlError):
+        store._bucket({"name": "taken"})
+
+
+def test_buckets_counts_by_listing(store):
+    page = ("<ListBucketResult xmlns='http://s3.amazonaws.com/doc/2006-03-01/'>"
+            "<Contents><Key>a</Key><LastModified>2026-12-11T10:00:00.000Z</LastModified><Size>3</Size></Contents>"
+            "<Contents><Key>b</Key><LastModified>2026-12-10T10:00:00.000Z</LastModified><Size>4</Size></Contents>"
+            "</ListBucketResult>")
+    store.http = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, text=page)))
+    assert store.buckets() == [{"name": "transient", "expire_days": 1, "versioned": False, "objects": 2, "bytes": 7}]
+    count, size, oldest = store._scan("transient")
+    assert oldest.day == 10
 
 
 def test_stage_signs_for_the_audience_and_uploads_inside(store):
@@ -71,23 +127,32 @@ def test_stage_refuses(store, kw, status):
 
 
 def test_storage_json_names_the_buckets(store):
-    store._layout = store._key = lambda: None
     store._bucket = lambda spec: None
     (store.config / "storage.json").write_text(json.dumps({"buckets": [{"name": "keep"}]}))
     assert store.stage(b"", "a", expires=storage.MAX_EXPIRES)["bucket"] == "keep"
 
 
 def test_expiry_job_skips_an_unused_store(tmp_path):
-    assert storage.Storage(secrets_dir=tmp_path).expiry_job() == "storage has not been used"
+    s = storage.Storage(secrets_dir=tmp_path)
+    s.prepare()   # api makes the key at start, before any use
+    assert s.expiry_job() == "storage has not been used"
+
+
+def test_first_bucket_setup_marks_the_store_used(store):
+    store.ready = None
+    store._bucket = lambda spec: None
+    assert not store.used()
+    store.ensure()
+    assert store.used()
 
 
 def test_check_off_is_fine_but_a_lost_store_is_not(store):
     def refused(_):
         raise httpx.ConnectError("no")
     store.http = httpx.Client(transport=httpx.MockTransport(refused))
+    assert store.check() == {"ok": True, "state": "off"}   # a key exists from the start; never used is fine
+    (store.dir / "used").write_text("x")
     assert store.check()["ok"] is False
-    (store.dir / "s3.json").unlink()
-    assert store.check() == {"ok": True, "state": "off"}
 
 
 class Stub(Control):
@@ -128,7 +193,6 @@ def test_a_failed_upload_gives_no_url(store):
 
 def test_a_bucket_added_while_running_is_made_before_use(store):
     made = []
-    store._layout = store._key = lambda: None
     store._bucket = lambda spec: made.append(spec["name"])
     (store.config / "storage.json").write_text(json.dumps({"buckets": [{"name": "transient", "expire_days": 1},
                                                                        {"name": "keep"}]}))

@@ -1,16 +1,18 @@
-"""Staging on Garage: the `storage` profile. See docs/design.md.
+"""S3 storage on SeaweedFS: the `storage` profile. See docs/design.md.
 
-The image has no shell, so this code does the bootstrap through Garage's admin API. `prepare` writes
-the two secrets Garage reads at start, which is why `storage` starts after `api`. `ensure` does the
-rest on first use: layout, buckets, one key, and the expiry rules. Every step is safe to repeat.
+`prepare` makes the one key and writes the identity file SeaweedFS reads at start
+(`storage-secrets/seaweedfs.json`), which is why `storage` starts after `api`. `ensure` does the rest
+through the S3 API on first use: the buckets, their versioning and their expiry rules. Every step is
+safe to repeat.
 
 `agent-data/config/storage.json` is optional, and names the buckets. The first is the default:
 
-    {"buckets": [{"name": "transient", "expire_days": 1}]}
+    {"buckets": [{"name": "transient", "expire_days": 1}, {"name": "files", "versioned": true}]}
 
-A bucket with `expire_days` is transient. Without it nothing is deleted. A presigned URL works only
-for the hostname it was signed for, so `stage` signs for its audience: `stack` for a service on the
-stack network, `remote` for anything else, through CANOPY_STORAGE_PUBLIC_URL.
+A bucket with `expire_days` is transient. Without it nothing is deleted. `versioned` keeps every
+version of an object. A presigned URL works only for the hostname it was signed for, so `stage` signs
+for its audience: `stack` for a service on the stack network, `remote` for anything else, through
+CANOPY_STORAGE_PUBLIC_URL.
 """
 from __future__ import annotations
 
@@ -32,19 +34,25 @@ import httpx
 from .control import CONFIG, ControlError, check_name, write_secret
 
 SECRETS = Path(os.environ.get("CANOPY_STORAGE_SECRETS", "/storage-secrets"))
-ADMIN_URL = os.environ.get("CANOPY_STORAGE_ADMIN_URL", "http://storage:3903").rstrip("/")
 S3_URL = os.environ.get("CANOPY_STORAGE_URL", "http://storage:3900").rstrip("/")
 PUBLIC_URL = os.environ.get("CANOPY_STORAGE_PUBLIC_URL", "http://127.0.0.1:3900").rstrip("/")
-CAPACITY = int(os.environ.get("CANOPY_STORAGE_CAPACITY_GB", "10")) * 10**9
 MAX_BYTES = int(os.environ.get("CANOPY_STAGE_MAX_MB", "256")) * 2**20
-REGION = "us-east-1"   # Must match s3_region in config/garage.toml
+REGION = "us-east-1"   # SeaweedFS accepts any region; standard clients default to this one
 KEY_NAME = "canopy-api"
+IDENTITIES = "seaweedfs.json"   # read by SeaweedFS at start (-s3.config)
+# SeaweedFS's image drops to user `seaweed` (uid 1000) before reading the identity file, so it is handed to that uid.
+STORE_UID = int(os.environ.get("CANOPY_STORAGE_UID", "1000"))
+USED = "used"   # written after the first bucket setup: the key alone exists from api's start
 MAX_EXPIRES = 7 * 86400   # the longest SigV4 allows
 DEFAULT_EXPIRES = 3600
-# Garage's expiry worker runs once a day, so an object can outlive its rule by a day and a bit.
+# Expiry is enforced by the store in the background, so allow an object to outlive its rule a little.
 EXPIRY_SLACK_DAYS = 2
 DEFAULT_BUCKETS = [{"name": "transient", "expire_days": 1}]
-_S3 = "{http://s3.amazonaws.com/doc/2006-03-01/}"
+VERSIONING_XML = "<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>"
+
+
+def iso_now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def lifecycle_xml(days: int) -> str:
@@ -89,20 +97,35 @@ def presign(method: str, base: str, path: str, key: str, secret: str, expires: i
 
 
 class Storage:
-    def __init__(self, secrets_dir: Path = SECRETS, config: Path = CONFIG, admin_url: str = ADMIN_URL,
+    def __init__(self, secrets_dir: Path = SECRETS, config: Path = CONFIG,
                  s3_url: str = S3_URL, public_url: str = PUBLIC_URL):
         self.dir, self.config = secrets_dir, config
-        self.admin_url, self.s3_url, self.public_url = admin_url, s3_url, public_url
+        self.s3_url, self.public_url = s3_url, public_url
         self.http = httpx.Client(timeout=60)
         self.lock = threading.Lock()
         self.ready: str | None = None   # the bucket config `ensure` last set up
 
     def prepare(self) -> None:
-        """Before `storage` starts: it reads both of these, and has no way to make them."""
-        for name, make in (("rpc_secret", lambda: secrets.token_hex(32)),
-                           ("admin_token", lambda: secrets.token_urlsafe(32))):
-            if not (self.dir / name).exists():
-                write_secret(self.dir / name, make())
+        """Before `storage` starts: the key, and the identity file that gives it to SeaweedFS.
+
+        An existing key is kept, so a restart (or an install that ran Garage before) keeps its URLs' key.
+        """
+        c = self._credentials()
+        if not c:
+            c = {"key": "CANOPY" + secrets.token_hex(7).upper(), "secret": secrets.token_urlsafe(30)}
+            write_secret(self.dir / "s3.json", json.dumps(c))
+        identities = {"identities": [{"name": KEY_NAME, "credentials": [{"accessKey": c["key"], "secretKey": c["secret"]}],
+                                      "actions": ["Admin", "Read", "Write", "List", "Tagging"]}]}
+        text = json.dumps(identities, indent=2)
+        path = self.dir / IDENTITIES
+        if not path.is_file() or path.read_text() != text:
+            write_secret(path, text)
+        # The store must also get into the folder: traverse only (0711), so it still cannot list it.
+        self.dir.chmod(0o711)
+        try:
+            os.chown(path, STORE_UID, STORE_UID)
+        except PermissionError:   # not root (tests, a rootless run): the store must then run as this user
+            pass
 
     def buckets_config(self) -> list[dict]:
         path = self.config / "storage.json"
@@ -111,33 +134,22 @@ class Storage:
             check_name(b["name"])
         return buckets
 
+    def used(self) -> bool:
+        return (self.dir / USED).is_file()
+
     def _credentials(self) -> dict | None:
         path = self.dir / "s3.json"
         return json.loads(path.read_text()) if path.is_file() else None
 
-    def _admin(self, method: str, route: str, body: dict | None = None, params: dict | None = None,
-               missing_ok: bool = False) -> dict | None:
-        token = (self.dir / "admin_token").read_text().strip()
-        try:
-            r = self.http.request(method, f"{self.admin_url}/v2/{route}", json=body, params=params,
-                                  headers={"Authorization": f"Bearer {token}"})
-        except httpx.TransportError as e:
-            raise ControlError(503, f"storage is not answering, is the storage profile on? {e}") from None
-        if missing_ok and r.status_code in (400, 404):
-            return None
-        if r.status_code >= 300:
-            raise ControlError(502, f"storage {route}: {r.status_code} {r.text[:200]}")
-        return r.json()
-
     def _s3(self, method: str, path: str, query: dict[str, str] | None = None, missing_ok: bool = False,
-            **kw) -> httpx.Response:
+            ok: tuple[int, ...] = (), **kw) -> httpx.Response:
         c = self._credentials()
         url = presign(method, self.s3_url, path, c["key"], c["secret"], 300, query)
         try:
             r = self.http.request(method, url, **kw)
         except httpx.TransportError as e:
             raise ControlError(503, f"storage is not answering: {e}") from None
-        if r.status_code == 404 and missing_ok:
+        if (r.status_code == 404 and missing_ok) or r.status_code in ok:
             return r
         if r.status_code >= 300:
             if r.status_code == 404:
@@ -145,28 +157,15 @@ class Storage:
             raise ControlError(502, f"storage {method} {path}: {r.status_code} {r.text[:200]}")
         return r
 
-    def _layout(self) -> None:
-        status = self._admin("GET", "GetClusterStatus")
-        node = status["nodes"][0]
-        if node.get("role"):
-            return
-        self._admin("POST", "UpdateClusterLayout", {"roles": [
-            {"id": node["id"], "zone": "canopy", "capacity": CAPACITY, "tags": []}]})
-        self._admin("POST", "ApplyClusterLayout", {"version": status["layoutVersion"] + 1})
-
-    def _key(self) -> None:
-        c = self._credentials()
-        if c and self._admin("GET", "GetKeyInfo", params={"id": c["key"]}, missing_ok=True):
-            return
-        made = self._admin("POST", "CreateKey", {"name": KEY_NAME})
-        write_secret(self.dir / "s3.json", json.dumps({"key": made["accessKeyId"], "secret": made["secretAccessKey"]}))
-
     def _bucket(self, spec: dict) -> None:
-        name, key = spec["name"], self._credentials()["key"]
-        info = (self._admin("GET", "GetBucketInfo", params={"globalAlias": name}, missing_ok=True)
-                or self._admin("POST", "CreateBucket", {"globalAlias": name}))
-        self._admin("POST", "AllowBucketKey", {"bucketId": info["id"], "accessKeyId": key,
-                                               "permissions": {"read": True, "write": True, "owner": True}})
+        name = spec["name"]
+        # Look first: a key scoped to one bucket (on a store you bring yourself) may not create buckets.
+        if self._s3("HEAD", f"/{name}", missing_ok=True).status_code == 404:
+            r = self._s3("PUT", f"/{name}", ok=(409,))   # 409: made meanwhile, and ours
+            if r.status_code == 409 and "BucketAlreadyOwnedByYou" not in r.text:
+                raise ControlError(502, f"storage: bucket {name} exists and is not ours")
+        if spec.get("versioned"):
+            self._s3("PUT", f"/{name}", {"versioning": ""}, content=VERSIONING_XML)
         days = spec.get("expire_days")
         if days:
             self._s3("PUT", f"/{name}", {"lifecycle": ""}, content=lifecycle_xml(days))
@@ -183,10 +182,12 @@ class Storage:
             specs = self.buckets_config()
             wanted = json.dumps(specs, sort_keys=True)
             if self.ready != wanted:
-                self._layout()
-                self._key()
+                if not self._credentials():
+                    raise ControlError(503, "storage has no key yet: restart api, then storage")
                 for spec in specs:
                     self._bucket(spec)
+                if not self.used():
+                    write_secret(self.dir / USED, iso_now())
                 self.ready = wanted
 
     def stage(self, data: bytes, name: str, bucket: str | None = None, audience: str = "remote",
@@ -213,31 +214,67 @@ class Storage:
                 "bucket": bucket, "key": key, "bytes": len(data), "audience": audience,
                 "expires_at": until.strftime("%Y-%m-%dT%H:%M:%SZ")}
 
+    # --- for other components (the inbox): their own buckets, streamed uploads, signed links -------------
+
+    def ensure_bucket(self, spec: dict) -> None:
+        """A bucket a component owns, made outside storage.json. Safe to repeat."""
+        check_name(spec["name"])
+        if not self._credentials():
+            raise ControlError(503, "storage has no key yet: restart api, then storage")
+        with self.lock:
+            self._bucket(spec)
+
+    def put(self, bucket: str, key: str, stream, size: int, content_type: str | None = None) -> None:
+        """Upload `size` bytes from a file object or iterator without holding them in memory."""
+        headers = {"Content-Length": str(size)}
+        if content_type:
+            headers["Content-Type"] = content_type
+        if hasattr(stream, "read"):
+            f = stream
+            stream = iter(lambda: f.read(1 << 20), b"")
+        self._s3("PUT", f"/{bucket}/{key}", content=stream, headers=headers)
+
+    def get(self, bucket: str, key: str) -> bytes:
+        return self._s3("GET", f"/{bucket}/{key}").content
+
+    def url(self, bucket: str, key: str, audience: str = "remote", expires: int = DEFAULT_EXPIRES) -> str:
+        bases = {"stack": self.s3_url, "remote": self.public_url}
+        if audience not in bases:
+            raise ControlError(400, f"audience must be one of {sorted(bases)}")
+        c = self._credentials()
+        return presign("GET", bases[audience], f"/{bucket}/{key}", c["key"], c["secret"],
+                       max(1, min(expires, MAX_EXPIRES)))
+
     def buckets(self) -> list[dict]:
         self.ensure()
         out = []
         for spec in self.buckets_config():
-            info = self._admin("GET", "GetBucketInfo", params={"globalAlias": spec["name"]})
+            count, size, _ = self._scan(spec["name"])
             out.append({"name": spec["name"], "expire_days": spec.get("expire_days"),
-                        "objects": info["objects"], "bytes": info["bytes"]})
+                        "versioned": bool(spec.get("versioned")), "objects": count, "bytes": size})
         return out
 
-    def _oldest(self, bucket: str) -> tuple[int, datetime | None]:
-        count, oldest, token = 0, None, None
+    def _scan(self, bucket: str) -> tuple[int, int, datetime | None]:
+        """Count, total bytes and the oldest current object, by listing (the S3 API has no totals)."""
+        count, size, oldest, token = 0, 0, None, None
         while True:
             query = {"list-type": "2", **({"continuation-token": token} if token else {})}
             root = ET.fromstring(self._s3("GET", f"/{bucket}", query).text)
-            for item in root.iter(f"{_S3}Contents"):
+            for item in root.iter():
+                if item.tag.rsplit("}", 1)[-1] != "Contents":
+                    continue
+                fields = {e.tag.rsplit("}", 1)[-1]: e.text for e in item}
                 count += 1
-                when = datetime.fromisoformat(item.find(f"{_S3}LastModified").text.replace("Z", "+00:00"))
+                size += int(fields.get("Size") or 0)
+                when = datetime.fromisoformat(fields["LastModified"].replace("Z", "+00:00"))
                 oldest = when if oldest is None or when < oldest else oldest
-            token = root.findtext(f"{_S3}NextContinuationToken")
+            token = next((e.text for e in root.iter() if e.tag.rsplit("}", 1)[-1] == "NextContinuationToken"), None)
             if not token:
-                return count, oldest
+                return count, size, oldest
 
     def expiry_job(self, now: datetime | None = None) -> str:
-        """Garage accepts a rule and reports nothing about running it, so look at what is left."""
-        if not self._credentials():
+        """The store accepts a rule and reports nothing about running it, so look at what is left."""
+        if not self.used():
             return "storage has not been used"
         self.ensure()
         now, lines, late = now or datetime.now(timezone.utc), [], []
@@ -249,7 +286,7 @@ class Storage:
             if self._rule(name) != days:
                 late.append(f"{name}: the expiry rule is missing or changed")
                 continue
-            count, oldest = self._oldest(name)
+            count, _, oldest = self._scan(name)
             age = (now - oldest).total_seconds() / 86400 if oldest else 0
             lines.append(f"{name}: {count} objects, oldest {age:.1f} days, rule {days}")
             if age > days + EXPIRY_SLACK_DAYS:
@@ -264,9 +301,9 @@ class Storage:
     def check(self) -> dict:
         """For /v1/status. Off is fine, but a store that was in use and went away is not."""
         try:
-            self.http.get(f"{self.admin_url}/health", timeout=3)
+            self.http.get(f"{self.s3_url}/healthz", timeout=3)
         except httpx.TransportError as e:
-            if self._credentials():
+            if self.used():
                 return {"ok": False, "error": f"storage is not answering: {e}"[:300]}
             return {"ok": True, "state": "off"}
-        return {"ok": True, "state": "running" if self._credentials() else "not used yet"}
+        return {"ok": True, "state": "running" if self.used() else "not used yet"}

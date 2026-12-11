@@ -1,6 +1,6 @@
 {
   "name": "storage",
-  "summary": "Garage: S3-compatible staging for `canopy stage`",
+  "summary": "SeaweedFS: S3 storage (versioned and expiring buckets) and `canopy stage`",
   "tier": "built-in",
   "profile": "storage",
   "services": [
@@ -10,7 +10,7 @@
     "secrets": [],
     "components": []
   },
-  "ram_estimate_mb": 50,
+  "ram_estimate_mb": 150,
   "tested": true,
   "docs": "README.md"
 }

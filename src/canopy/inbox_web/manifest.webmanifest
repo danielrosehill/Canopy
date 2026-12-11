@@ -1,0 +1,22 @@
+{
+  "name": "Canopy Inbox",
+  "short_name": "Inbox",
+  "description": "Share files, links and text to your agents",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f4f1ea",
+  "theme_color": "#2f5d50",
+  "icons": [{"src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable"}],
+  "share_target": {
+    "action": "/share",
+    "method": "POST",
+    "enctype": "multipart/form-data",
+    "params": {
+      "title": "title",
+      "text": "text",
+      "url": "url",
+      "files": [{"name": "files", "accept": ["*/*", "image/*", "audio/*", "video/*", "application/pdf", "text/*"]}]
+    }
+  }
+}
