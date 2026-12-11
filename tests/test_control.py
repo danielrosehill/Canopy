@@ -764,3 +764,10 @@ def test_hubs_lists_direct_urls_and_tool_counts(ctl, jungle, no_wait):
     assert out["site"] == "home" and out["checked"] and out["loops"] == []
     assert out["hubs"] == [{"name": "site-b", "site": "site-b", "role": "remote", "exposes": "household",
                             "direct_url": "http://site-b.tailnet:8080/mcp", "tools": 2}]
+
+
+def test_an_essential_server_is_always_in_the_core_group():
+    servers = [{"name": "inbox", "url": "http://inbox:3000/mcp"}, {"name": "time"}]
+    core = seed.merged_groups([{"name": "core"}, {"name": "other", "included_servers": ["time"]}], servers)[0]
+    assert core["included_servers"][:3] == ["catalogue", "toolbox", "inbox"]
+    assert "inbox" not in seed.merged_groups([], [{"name": "time"}])[0]["included_servers"]   # only if registered

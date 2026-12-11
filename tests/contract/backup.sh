@@ -205,7 +205,8 @@ say "Check"
 grep -q "proof skill" "$CANOPY_AGENT_DATA/skills/proof/SKILL.md"
 grep -q "proof note" "$CANOPY_AGENT_DATA/notes/proof.md"
 grep -q "Proof repos go in the proof org" "$CANOPY_DATA/context/preferences/proof-rule.md"
-git -C "$CANOPY_DATA/context" -c safe.directory='*' log --format=%s | grep -q "Add preference proof-rule"
+# No `| grep -q`: grep stops at the first match, git gets SIGPIPE, and pipefail fails the step (exit 141, CI 2026-12-11).
+[ -n "$(git -C "$CANOPY_DATA/context" -c safe.directory='*' log --format=%s --fixed-strings --grep="Add preference proof-rule")" ]
 grep -q "POSTGRES_PASSWORD=proof-postgres" "$CANOPY_AGENT_DATA/secrets.env"
 canopy compose exec -T db sh -c 'PGPASSWORD=proof-canopy psql -h 127.0.0.1 -U canopy -d canopy -Atc "SELECT 1"' >/dev/null
 # The clones are not backed up, so status stays red until the seed's sync has rebuilt them.

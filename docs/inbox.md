@@ -31,7 +31,9 @@ you mark it handled. Nothing is deleted.
 3. Publish the web app (port 3010) on an HTTPS hostname your phone can reach: a tunnel or your reverse proxy.
    A share target only installs from HTTPS. Point `CANOPY_STORAGE_PUBLIC_URL` at a hostname the same devices
    reach, because file links are signed for it.
-4. Register the MCP side on the gateway in `agent-data/config/servers.json`, and put it in a group:
+4. Register the MCP side on the gateway in `agent-data/config/servers.json`. It is an **essential** server
+   (`ESSENTIAL_SERVERS` in `src/canopy/control.py`): once registered it is always in the core group, so agents see
+   `inbox_list`, `inbox_get`, `inbox_done` and `inbox_send` natively, without searching. Add it to other groups as usual:
 
    ```json
    {"name": "inbox", "transport": "streamable_http", "url": "http://inbox:3000/mcp",

@@ -140,9 +140,15 @@ def server_digest(server: dict) -> str:
     return digest({k: v for k, v in server.items() if k != RUNTIME_KEY})
 
 
-def merged_groups(groups: list[dict]) -> list[dict]:
-    """User groups, with the core group always carrying catalogue and toolbox."""
+# Essential: listed natively in the core group whenever registered, never left to progressive discovery.
+# The inbox is how a person hands things to agents, so an agent must see it without searching.
+ESSENTIAL_SERVERS = ("inbox",)
+
+
+def merged_groups(groups: list[dict], servers: list[dict] | None = None) -> list[dict]:
+    """User groups, with the core group always carrying catalogue, toolbox and any essential server registered."""
     builtin = [s["name"] for s in BUILTIN_SERVERS]
+    builtin += [n for n in ESSENTIAL_SERVERS if any(x.get("name") == n for x in servers or [])]
     out = [dict(g) for g in groups]
     core = next((g for g in out if g["name"] == CORE_GROUP), None)
     if core is None:
@@ -152,6 +158,10 @@ def merged_groups(groups: list[dict]) -> list[dict]:
     if gw.ADMIN_TOOLS:
         core["excluded_tools"] = list(dict.fromkeys([*core.get("excluded_tools", []), *gw.ADMIN_TOOLS]))
     return out
+
+
+def config_groups(doc: dict) -> tuple[list[dict], list[dict]]:
+    return doc["groups"], doc.get("servers", [])
 
 
 # Canopy-only keys, never sent to the gateway. On a group: the confirmation policy. On a server:
@@ -639,7 +649,7 @@ class Control:
         if not doc["servers"]:
             return [], {}
         keep = BUILTIN_NAMES | {s.get("name") for s in doc["servers"]}
-        grouped = {n: x["name"] for x in merged_groups(doc["groups"]) for n in group_servers(x)}
+        grouped = {n: x["name"] for x in merged_groups(doc["groups"], doc.get("servers")) for n in group_servers(x)}
         dropped = [n for n in state if not n.startswith("#") and n not in keep]
         return [n for n in dropped if n not in grouped], {n: grouped[n] for n in dropped if n in grouped}
 
@@ -676,7 +686,7 @@ class Control:
             changed, failures = self._register_all(g, doc["servers"], state, log.append)
             self.write_state(state)
 
-            wanted = merged_groups(doc["groups"])
+            wanted = merged_groups(doc["groups"], doc.get("servers"))
             d = digest(wanted)
             if changed or state.get("#groups") != d:
                 registered, disabled = g.server_names(), g.disabled_tools()
@@ -837,7 +847,7 @@ class Control:
             elif state.get(name) != server_digest(via_waker(expand(raw, self.env), WAKER_URL)):
                 register.append({"name": name, "why": "changed" if name in state else "not registered by apply"})
         remove, held = self._prunable(doc, state)
-        wanted = merged_groups(doc["groups"])
+        wanted = merged_groups(doc["groups"], doc.get("servers"))
         rebuild = [x["name"] for x in wanted] if register or state.get("#groups") != digest(wanted) else []
         return {"ok": True, "problems": [], "register": register, "remove": remove, "blocked": held,
                 "rebuild_groups": rebuild,
@@ -898,7 +908,7 @@ class Control:
     def _rebuild_for(g: Gateway, doc: dict, name: str) -> list[str]:
         """On 0.4.7 a group follows the name, so this is a precaution. See the contract suite."""
         registered, rebuilt = g.server_names(), []
-        for group in merged_groups(doc["groups"]):
+        for group in merged_groups(doc["groups"], doc.get("servers")):
             if name in group_servers(group):
                 try:
                     g.rebuild_group(group, registered)
@@ -965,7 +975,7 @@ class Control:
                 self._bad_gateway(g.set_tool_enabled, tool, False)
             held = added
         joined = {x["name"]: [t for t in added if t not in held and t not in set(x.get("excluded_tools", []))]
-                  for x in merged_groups(doc["groups"]) if name in x.get("included_servers", [])}
+                  for x in merged_groups(doc["groups"], doc.get("servers")) if name in x.get("included_servers", [])}
         return {"refreshed": name, "tools": len(after), "added": added, "removed": sorted(set(before) - after),
                 "held_disabled": held, "joined_groups": {k: v for k, v in joined.items() if v},
                 "rebuilt_groups": self._rebuild_for(g, doc, name)}
@@ -1004,7 +1014,7 @@ class Control:
             raise ControlError(400, f"{name} is built in")
         with self.lock:
             doc = self.read_config()
-            using = [x["name"] for x in merged_groups(doc["groups"]) if name in group_servers(x)]
+            using = [x["name"] for x in merged_groups(doc["groups"], doc.get("servers")) if name in group_servers(x)]
             if using:
                 raise ControlError(409, f"{name} is in groups {using}: change those first")
             g = self.gateway()
@@ -1027,7 +1037,7 @@ class Control:
         with self.lock:
             doc = self.read_config()
             doc["groups"] = [x for x in doc["groups"] if x.get("name") != name] + [group]
-            wanted = next(x for x in merged_groups(doc["groups"]) if x["name"] == name)
+            wanted = next(x for x in merged_groups(doc["groups"], doc.get("servers")) if x["name"] == name)
             g = self.gateway()
             try:
                 g.rebuild_group(wanted, g.server_names())
@@ -1040,7 +1050,7 @@ class Control:
         """Each tool in a group, and whether a client must confirm before calling it. The group's
         `confirm` and `no_confirm` lists win; otherwise the tool's annotations decide."""
         check_name(name)
-        group = next((x for x in merged_groups(self.read_config()["groups"]) if x["name"] == name), None)
+        group = next((x for x in merged_groups(*config_groups(self.read_config())) if x["name"] == name), None)
         if group is None:
             raise ControlError(404, f"no group {name} in the config")
         force, waive = set(group.get("confirm", [])), set(group.get("no_confirm", []))
@@ -1166,7 +1176,7 @@ class Control:
 
     def _check_groups(self) -> dict:
         names = {x["name"] for x in self.gateway().groups()}
-        wanted = {x["name"] for x in merged_groups(self.read_config()["groups"])}
+        wanted = {x["name"] for x in merged_groups(*config_groups(self.read_config()))}
         missing = sorted(wanted - names)
         return {"ok": not missing, "groups": len(names), "missing": missing}
 
