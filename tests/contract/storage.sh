@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Proves the storage profile on a clean install, with the real SeaweedFS image: the identity-file bootstrap,
-# a versioned bucket, staging, a URL signed for each audience, the expiry rule, and that a restart keeps it all.
+# Proves the storage profile on a clean install, with the real versitygw image: the root-key bootstrap,
+# a versioned bucket, staging, a URL signed for each audience, that a restart keeps it all, and the expiry job.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -20,12 +20,9 @@ cleanup() {
     echo "== Failed ($status): the last of the storage and api logs"
     canopy compose ps -a 2>&1 || true
     canopy compose logs --no-color api 2>&1 | tail -30 || true
-    echo "== storage: first 60 lines, then every panic/fatal with context"
+    echo "== storage: the first 20 lines and the last 60"
     canopy compose logs --no-color storage > "$root/storage.log" 2>&1 || true
-    head -60 "$root/storage.log"
-    grep -n -E -B3 -A25 -m4 "panic|fatal error|F[0-9]{4} |exit status" "$root/storage.log" || true
-    echo "== storage: errors"
-    grep -E "\| E[0-9]{4} " "$root/storage.log" | tail -25 || true
+    head -20 "$root/storage.log"; echo "..."; tail -60 "$root/storage.log"
   fi
   canopy compose down -v --remove-orphans >/dev/null 2>&1 || true
   docker run --rm -v "$root/..:/p" alpine:3.22 rm -rf "/p/$(basename "$root")" || true
@@ -77,7 +74,7 @@ say "Refusals"
 if canopy stage "$file" --expires 999999 >/dev/null; then echo "an expiry past the rule passed"; exit 1; fi
 if canopy stage "$file" --bucket nope >/dev/null; then echo "an unknown bucket passed"; exit 1; fi
 
-say "Buckets, versioning, the expiry rule and its job"
+say "Buckets and versioning; objects are plain files"
 canopy buckets | tee "$root/buckets"
 [ "$(field "[0]['objects']" < "$root/buckets")" = 2 ]
 [ "$(field "[1]['versioned']" < "$root/buckets")" = True ]
@@ -93,19 +90,9 @@ r = s._s3("GET", "/files", {"versions": ""})
 assert r.text.count("<Version>") == 2, r.text
 print("versioned bucket keeps both versions")
 PY
-canopy compose exec -T api python - <<'PY'
-from datetime import datetime, timedelta, timezone
-from canopy.control import ControlError
-from canopy.storage import Storage
-s = Storage()
-print(s.expiry_job())
-try:
-    s.expiry_job(datetime.now(timezone.utc) + timedelta(days=30))
-except ControlError as e:
-    print("late object caught:", e)
-else:
-    raise SystemExit("an overdue object passed")
-PY
+key="$(echo "$remote" | field "['key']")"
+docker run --rm -v "$CANOPY_DATA/storage:/d:ro" alpine:3.22 cat "/d/objects/transient/$key" | cmp - "$file"
+echo "the staged object is a file on disk"
 
 say "Restart: the data and key survive, and a second bootstrap changes nothing"
 key_before="$(docker run --rm -v "$CANOPY_DATA/storage-secrets:/s:ro" alpine:3.22 cat /s/s3.json | field "['key']")"
@@ -116,5 +103,20 @@ for _ in $(seq 30); do canopy buckets > "$root/buckets" 2>/dev/null && break; sl
 curl -sf "$url" | cmp - "$file"
 key_after="$(docker run --rm -v "$CANOPY_DATA/storage-secrets:/s:ro" alpine:3.22 cat /s/s3.json | field "['key']")"
 [ "$key_before" = "$key_after" ]
+
+say "The expiry job deletes what is past its days, and only that"
+canopy compose exec -T api python - <<'PY'
+from datetime import datetime, timedelta, timezone
+from canopy.storage import Storage
+s = Storage()
+out = s.expiry_job()
+assert out == "transient: deleted 0 older than 1 days", out
+out = s.expiry_job(datetime.now(timezone.utc) + timedelta(days=2))
+assert out == "transient: deleted 2 older than 1 days", out
+print(out)
+PY
+canopy buckets > "$root/buckets"
+[ "$(field "[0]['objects']" < "$root/buckets")" = 0 ]
+[ "$(field "[1]['objects']" < "$root/buckets")" = 1 ]   # files: not transient, untouched
 
 say "Storage proof passed"

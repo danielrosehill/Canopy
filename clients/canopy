@@ -322,9 +322,8 @@ def hook_compose_file(p: Place, names: list[str]) -> Path:
 def make_data_folders(data: Path) -> None:
     for f in DATA_FOLDERS:
         (data / f).mkdir(parents=True, exist_ok=True)
-    for f in ("api", "admin", "tokens"):
+    for f in ("api", "admin", "tokens", "storage-secrets"):
         (data / f).chmod(0o700)
-    (data / "storage-secrets").chmod(0o711)   # the storage container (another uid) reads its one file by name
 
 
 def init() -> int:

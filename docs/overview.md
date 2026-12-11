@@ -295,7 +295,7 @@ sequenceDiagram
     Note over S: Objects expire after a day
 ```
 
-In Canopy this is the `storage` profile: SeaweedFS, a `transient` bucket with a 1-day expiry (more buckets, versioned or
+In Canopy this is the `storage` profile: versitygw, a `transient` bucket with a 1-day expiry (more buckets, versioned or
 expiring, in `storage.json`), and `canopy stage FILE`.
 
 Two limits today. Staging posts the file to the control API, so a remote device needs the API token and a

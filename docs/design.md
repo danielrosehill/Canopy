@@ -32,7 +32,7 @@ Learned from earlier skill indexes that failed:
 | `api` | Control API, scheduler, dashboard | core | Postgres |
 | `seed` | One-shot: asks the API to apply the config | core | None |
 | `ollama` | Local embeddings, model pulled on first start | `search` | `data/ollama` |
-| `storage` | SeaweedFS: S3 storage | `storage` | `data/storage` |
+| `storage` | versitygw: S3 storage | `storage` | `data/storage` |
 | `memory` | General memory, MCP and API | `memory` | Postgres |
 | `cli` | Alpine image holding the CLIs that skills use | core | `agent-data/cli` |
 | `cache` | Valkey | `cache` | None |
@@ -325,35 +325,44 @@ The goal is the fewest tokens between a task and the right skill. In order of ex
 
 ## Storage
 
-[SeaweedFS](https://github.com/seaweedfs/seaweedfs) (Apache-2.0), pinned at 4.57, in the `storage` profile, one
-`weed server` process (master, volume, filer and S3 gateway). MinIO's community edition is no longer an option: images
-stopped in October 2025 and the repo was archived on 2026-04-24.
+[Versity Gateway](https://github.com/versity/versitygw) (versitygw, Apache-2.0), pinned at v1.12.0, in the
+`storage` profile: one Go process serving a folder as S3 (POSIX backend), 12 MiB of RAM at idle and a 39 MB image
+(measured 2026-12-11). Objects are plain files under
+`data/storage/objects/<bucket>/<key>`, so an agent or a backup can read them without S3; old versions live in
+`data/storage/versions`. It was chosen for its API: it is built around S3 compatibility and publishes where it differs
+from AWS (object ACLs and SigV2, neither used here). MinIO's community edition is no longer an option: images stopped
+in October 2025 and the repo was archived on 2026-04-24.
 
-**History.** On 2026-11-05 Garage v2.5.0 was chosen over SeaweedFS 4.52; both passed every functional test, and Garage
-won on size (6 MiB of RAM at idle against 72 MiB, a 69 MB image against 780 MB) for what was then a small staging
-store. On 2026-12-11 storage stopped being only staging: context files want **versioning**, and households want per-user
-access and a console. Garage has no versioning or object lock, so the profile moved to SeaweedFS (about 110 MiB of RAM
-at idle, measured 2026-12-11). An install that ran Garage keeps its key; the staged objects themselves are not carried
-over, which is fine for transient buckets (copy anything else first, e.g. `rclone copy`).
+**History.**
+- 2026-11-05: Garage v2.5.0 chosen over SeaweedFS 4.52 for size, when storage was only staging.
+- 2026-12-11 (morning): context files wanted versioning, which Garage lacks, so the profile moved to SeaweedFS 4.57.
+- 2026-12-11 (afternoon): replaced by versitygw. SeaweedFS is a distributed filesystem with S3 on top, and it failed
+  CI twice in one day for reasons outside the API: its image drops to uid 1000 and could not read the identity file
+  in a 0700 folder (crash loop), then `-volume.max=0` sized volumes from free disk and left the second bucket none on
+  a small runner (500 on write). On ceph/s3-tests it also scored far below the others (56 passes against MinIO's 321
+  in a 2024 comparison, vitastor.io). A probe of versitygw on 2026-12-11 passed every call Canopy makes except
+  lifecycle rules, which it does not implement (501).
 
-- **Bootstrap.** `api` makes the key (`data/storage-secrets/s3.json`) and writes the identity file SeaweedFS reads at
-  start (`seaweedfs.json`, `-s3.config`), so `storage` starts after `api`. Buckets, versioning and expiry rules are
-  set through the S3 API on first use, and again whenever `storage.json` changes. `tests/contract/storage.sh` proves
-  this on the real image, in CI.
+An install that ran Garage or SeaweedFS keeps its key; objects are not carried over (copy anything that matters
+first, e.g. `rclone copy`). The new store uses `data/storage/objects` and `data/storage/versions`, so an older store's
+files in `data/storage` sit beside them untouched and can be deleted by hand.
+
+- **Bootstrap.** `api` makes the key (`data/storage-secrets/s3.json`) and writes `versitygw.env`, which the storage
+  container sources at start for its root key, so `storage` starts after `api`. Buckets and versioning are set through
+  the S3 API on first use, and again whenever `storage.json` changes. `tests/contract/storage.sh` proves this on the
+  real image, in CI.
 - **Buckets.** `agent-data/config/storage.json` lists them: `expire_days` makes a bucket transient, `versioned: true`
-  keeps every version. Default: one `transient` bucket with a 1-day expiry.
-- **Region.** SeaweedFS accepts any; Canopy signs with `us-east-1`, which standard clients default to.
+  keeps every version; one bucket cannot be both. Default: one `transient` bucket with a 1-day expiry.
+- **Region.** `us-east-1`, versitygw's default and standard clients'.
 - **Host.** A presigned URL only works for the hostname it was signed with (checked 2026-12-11: wrong host gives 403).
   So `/v1/storage/stage` takes the audience (a stack service, or a remote client) and signs for that name.
-- **Expiry.** A transient bucket has a lifecycle rule, read back after it is set. The `storage-expiry` job fails if an
-  object outlives its rule by more than 2 days, and that failure path is tested.
-- **Volumes.** Each bucket is a SeaweedFS collection that takes its own volumes. `-volume.max=0` sizes the count
-  from free disk, which on a small machine left the second bucket with none (500 on write, seen in CI 2026-12-11).
-  The cap is fixed instead, `CANOPY_STORAGE_VOLUMES` (default 100); volumes are sparse files, not preallocated.
+- **Expiry.** versitygw has no lifecycle rules, so expiry is Canopy's: the daily `storage-expiry` job lists each
+  transient bucket and deletes objects older than its `expire_days`. An object can therefore live up to a day past
+  its rule. The contract test proves it deletes what is due and nothing else.
 - **Use.** The S3 API has no totals, so `canopy buckets` counts objects and bytes by listing. Fine at staging and
   household sizes; a very large bucket makes it slow.
-- **Console.** SeaweedFS ships an admin UI (`weed admin`); Canopy does not run it by default. The dashboard shows
-  buckets and use.
+- **Console.** None: storage is driven by agents and `canopy buckets`. versitygw has an optional WebUI (`--webui`)
+  that Canopy does not turn on.
 
 ## Memory
 

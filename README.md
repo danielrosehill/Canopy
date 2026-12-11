@@ -207,7 +207,7 @@ Then hand the id to your agent with `/skill <id>` from the Canopy connector:
 | --- | --- | --- | --- |
 | (none) | gateway, Postgres, catalogue, toolbox, API, seed, cli | Always | Yes |
 | `search` | Ollama with bge-m3, with `EMBED_PROVIDER=local` | Yes | Not yet |
-| `storage` | SeaweedFS: S3 storage with versioning and expiry, `canopy stage FILE` | Yes | Yes |
+| `storage` | versitygw: S3 storage with versioning and expiry, `canopy stage FILE` | Yes | Yes |
 | `ui` | Web UI | No | Yes |
 | `tunnel` | Cloudflare Tunnel | No | Not yet |
 | `tailnet` | Tailscale sidecar | No | Not yet |

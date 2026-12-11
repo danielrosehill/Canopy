@@ -80,10 +80,11 @@ any override that reaches the target. A database holding data is refused without
 
 ## Storage
 
-The `storage` profile runs SeaweedFS, unmodified. `api` makes one key (`data/storage-secrets/s3.json`) at start and
-writes it into `seaweedfs.json`, the identity file SeaweedFS reads, so `storage` starts after `api`. The first
+The `storage` profile runs versitygw, unmodified, serving `data/storage/objects` as S3. `api` makes one key
+(`data/storage-secrets/s3.json`) at start and writes it into `versitygw.env`, which the store reads as its root key,
+so `storage` starts after `api`. The first
 `POST /v1/storage/stage` or `GET /v1/storage/buckets` does the rest through the S3 API: the buckets in
-`config/storage.json` (default `transient`, 1 day), versioning where asked, and the expiry rules, each read back.
+`config/storage.json` (default `transient`, 1 day), and versioning where asked; expiry is the daily `storage-expiry` job, which deletes.
 Every step is safe to repeat. Stored files and these secrets are not backed up: after a restore the same
 bootstrap runs again, with a new key.
 

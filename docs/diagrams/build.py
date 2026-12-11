@@ -81,7 +81,7 @@ def stack(zone_label):
         n("seed", "seed", "one-shot, applies config"),
         n("cli", "cli", "gh, aws, rclone, restic<br/>logins stay here"),
         n("ui", "ui", "web picker :8081<br/>profile: ui", dashed=True),
-        n("storage", "storage", "SeaweedFS S3 :3900, versioning + expiry<br/>profile: storage", dashed=True),
+        n("storage", "storage", "versitygw S3 :3900, versioning + expiry<br/>profile: storage", dashed=True),
         n("ollama", "ollama", "bge-m3 embeddings<br/>profile: search", dashed=True),
         n("cfd", "tunnel", "cloudflared, dials out<br/>profile: tunnel", dashed=True),
         n("tsc", "tailnet", "Tailscale sidecar<br/>profile: tailnet", dashed=True),
