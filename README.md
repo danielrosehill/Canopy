@@ -245,6 +245,7 @@ maintainer mode and the checks that keep private data out of this public repo, a
 ## Design notes
 
 - [Overview](docs/overview.md): what Canopy is and why it is shaped this way, with diagrams
+- [Project notes](docs/notes/README.md): periodic spoken notes from the maintainer, with audio and transcripts
 - [Network diagrams](docs/diagrams/README.md): the posters for both templates, and how to rebuild and print them
 - [User manual](docs/manual.md): connecting a client, and how finding skills works
 - [Guard](docs/guard.md): the data diode for contributors, and [security](docs/security.md): the leak playbook
