@@ -422,17 +422,14 @@ services:
     depends_on:
       - google-workspace
 
-  # S3 storage: Versity Gateway (versitygw), unmodified; objects are plain files under data/storage/objects.
-  # `api` writes its root key first, then sets up buckets on first use.
+  # S3 storage: SeaweedFS, unmodified. `api` writes its identity file first, then sets up buckets on first use.
   storage:
     logging: *logging
-    image: versity/versitygw:v1.12.0
+    image: chrislusf/seaweedfs:4.57
     profiles: [storage]
-    entrypoint: ["/bin/sh", "-c"]
-    command:
-      - >-
-        . /secrets/versitygw.env && mkdir -p /data/objects /data/versions &&
-        exec versitygw --port :3900 --health /healthz posix --versioning-dir /data/versions /data/objects
+    command: >-
+      server -dir=/data -ip=storage -ip.bind=0.0.0.0 -master.volumeSizeLimitMB=1024 -volume.max=${CANOPY_STORAGE_VOLUMES:-100}
+      -filer -s3 -s3.port=3900 -s3.config=/secrets/seaweedfs.json
     ports:
       - "${CANOPY_STORAGE_BIND:-127.0.0.1}:${CANOPY_STORAGE_PORT:-3900}:3900"
     volumes:
@@ -443,7 +440,7 @@ services:
       interval: 30s
       timeout: 5s
       retries: 5
-      start_period: 10s
+      start_period: 30s
     depends_on:
       api:
         condition: service_healthy

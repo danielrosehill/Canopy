@@ -25,6 +25,11 @@ def test_safe_name(given, want):
     assert storage.safe_name(given) == want
 
 
+def test_lifecycle_round_trip():
+    assert storage.lifecycle_days(storage.lifecycle_xml(3)) == 3
+    assert storage.lifecycle_days("<LifecycleConfiguration/>") is None
+
+
 @pytest.fixture
 def store(tmp_path):
     s = storage.Storage(secrets_dir=tmp_path / "s", config=tmp_path, s3_url="http://s3",
@@ -41,46 +46,46 @@ def store(tmp_path):
     return s
 
 
-def root_env(s) -> dict:
-    """What the storage container gets from sourcing versitygw.env."""
-    lines = (s.dir / "versitygw.env").read_text().splitlines()
-    return dict(line.removeprefix("export ").replace("'", "").split("=", 1) for line in lines)
-
-
-def test_prepare_makes_a_key_and_gives_it_to_the_store(tmp_path):
+def test_prepare_makes_a_key_and_gives_it_to_seaweedfs(tmp_path):
     s = storage.Storage(secrets_dir=tmp_path / "s", config=tmp_path)
     s.prepare()
     key = json.loads((s.dir / "s3.json").read_text())
-    assert root_env(s) == {"ROOT_ACCESS_KEY_ID": key["key"], "ROOT_SECRET_ACCESS_KEY": key["secret"]}
-    for name in ("s3.json", "versitygw.env"):
+    ident = json.loads((s.dir / "seaweedfs.json").read_text())["identities"][0]
+    assert ident["credentials"] == [{"accessKey": key["key"], "secretKey": key["secret"]}]
+    assert "Admin" in ident["actions"]
+    for name in ("s3.json", "seaweedfs.json"):
         assert (s.dir / name).stat().st_mode & 0o077 == 0
+    assert s.dir.stat().st_mode & 0o777 == 0o711   # the store can reach its file, nobody can list the folder
     s.prepare()
     assert json.loads((s.dir / "s3.json").read_text()) == key
 
 
 def test_prepare_keeps_a_key_from_before(tmp_path):
-    """An install that ran an earlier store keeps its key: the store is given it."""
+    """An install that ran Garage keeps its key: the identity file is written from it."""
     (tmp_path / "s").mkdir()
     (tmp_path / "s" / "s3.json").write_text(json.dumps({"key": "GKold", "secret": "sec"}))
     s = storage.Storage(secrets_dir=tmp_path / "s", config=tmp_path)
     s.prepare()
-    assert root_env(s)["ROOT_ACCESS_KEY_ID"] == "GKold"
+    ident = json.loads((s.dir / "seaweedfs.json").read_text())["identities"][0]
+    assert ident["credentials"][0]["accessKey"] == "GKold"
 
 
-def test_bucket_is_made_versioned(store):
+def test_bucket_is_made_versioned_and_expiring(store):
     def handler(request):
         store.sent.append(request)
+        if request.method == "GET" and "lifecycle" in request.url.query.decode():
+            return httpx.Response(200, text=storage.lifecycle_xml(1))
         if request.method == "HEAD":
             return httpx.Response(200 if request.url.path == "/old" else 404)
         return httpx.Response(200)
     store.http = httpx.Client(transport=httpx.MockTransport(handler))
-    store._bucket({"name": "t", "versioned": True})
+    store._bucket({"name": "t", "expire_days": 1, "versioned": True})
     def sub(r):
         q = dict(p.split("=", 1) for p in r.url.query.decode().split("&"))
-        return "versioning" if "versioning" in q else ""
+        return next((k for k in ("versioning", "lifecycle") if k in q), "")
     calls = [(r.method, r.url.path, sub(r)) for r in store.sent]
     assert calls[:2] == [("HEAD", "/t", ""), ("PUT", "/t", "")]
-    assert calls == [("HEAD", "/t", ""), ("PUT", "/t", ""), ("PUT", "/t", "versioning")]
+    assert ("PUT", "/t", "versioning") in calls and ("PUT", "/t", "lifecycle") in calls
     store.sent.clear()
     store._bucket({"name": "old"})   # already there: looked at, not made again
     assert [(r.method, r.url.path) for r in store.sent] == [("HEAD", "/old")]
@@ -197,29 +202,6 @@ def test_a_bucket_added_while_running_is_made_before_use(store):
     assert made == ["transient", "keep"]
 
 
-def test_a_bucket_cannot_both_expire_and_keep_versions(store):
-    (store.config / "storage.json").write_text(json.dumps({"buckets": [{"name": "x", "expire_days": 1, "versioned": True}]}))
-    with pytest.raises(ControlError) as e:
-        store.buckets_config()
-    assert e.value.status == 400
-
-
-def listing(*objects) -> str:
-    rows = "".join(f"<Contents><Key>{k}</Key><Size>{n}</Size><LastModified>{t}</LastModified></Contents>"
-                   for k, n, t in objects)
-    return f'<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">{rows}</ListBucketResult>'
-
-
-def test_expiry_job_deletes_only_what_is_past_its_days(store):
-    (store.dir / "used").write_text("x")
-    def handler(request):
-        store.sent.append(request)
-        if request.method == "GET":
-            return httpx.Response(200, text=listing(("old/a b.txt", 3, "2026-12-01T00:00:00.000Z"),
-                                                    ("new/b.txt", 4, "2026-12-10T12:00:00.000Z")))
-        return httpx.Response(204)
-    store.http = httpx.Client(transport=httpx.MockTransport(handler))
-    out = store.expiry_job(datetime(2026, 12, 11, tzinfo=timezone.utc))
-    assert out == "transient: deleted 1 older than 1 days"
-    deletes = [r.url.raw_path.decode().split("?")[0] for r in store.sent if r.method == "DELETE"]
-    assert deletes == ["/transient/old/a%20b.txt"]
+def test_a_bucket_with_no_expiry_rule_still_reads_as_none(store):
+    store.http = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(404, text="none")))
+    assert store._rule("transient") is None

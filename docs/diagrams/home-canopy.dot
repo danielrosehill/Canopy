@@ -36,7 +36,7 @@ db [label=<<B>db</B><BR/><FONT POINT-SIZE="16" COLOR="#1c2b33">Postgres + pgvect
 seed [label=<<B>seed</B><BR/><FONT POINT-SIZE="16" COLOR="#1c2b33">one-shot, applies config</FONT>>, style="rounded,filled", fillcolor="white"];
 cli [label=<<B>cli</B><BR/><FONT POINT-SIZE="16" COLOR="#1c2b33">gh, aws, rclone, restic<br/>logins stay here</FONT>>, style="rounded,filled", fillcolor="white"];
 ui [label=<<B>ui</B><BR/><FONT POINT-SIZE="16" COLOR="#1c2b33">web picker :8081<br/>profile: ui</FONT>>, style="rounded,filled,dashed", fillcolor="white"];
-storage [label=<<B><FONT POINT-SIZE="26">storage</FONT></B><BR/><FONT POINT-SIZE="16" COLOR="#1c2b33">versitygw S3 :3900, versioning + expiry<br/>profile: storage</FONT>>, style="rounded,filled,dashed", fillcolor="white"];
+storage [label=<<B><FONT POINT-SIZE="26">storage</FONT></B><BR/><FONT POINT-SIZE="16" COLOR="#1c2b33">SeaweedFS S3 :3900, versioning + expiry<br/>profile: storage</FONT>>, style="rounded,filled,dashed", fillcolor="white"];
 ollama [label=<<B>ollama</B><BR/><FONT POINT-SIZE="16" COLOR="#1c2b33">bge-m3 embeddings<br/>profile: search</FONT>>, style="rounded,filled,dashed", fillcolor="white"];
 cfd [label=<<B>tunnel</B><BR/><FONT POINT-SIZE="16" COLOR="#1c2b33">cloudflared, dials out<br/>profile: tunnel</FONT>>, style="rounded,filled,dashed", fillcolor="white"];
 tsc [label=<<B>tailnet</B><BR/><FONT POINT-SIZE="16" COLOR="#1c2b33">Tailscale sidecar<br/>profile: tailnet</FONT>>, style="rounded,filled,dashed", fillcolor="white"];

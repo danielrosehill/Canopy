@@ -1,15 +1,15 @@
-"""S3 storage on Versity Gateway (versitygw), POSIX backend: the `storage` profile. See docs/design.md.
+"""S3 storage on SeaweedFS: the `storage` profile. See docs/design.md.
 
-`prepare` makes the one key and writes the file the store reads its root key from at start
-(`storage-secrets/versitygw.env`), which is why `storage` starts after `api`. `ensure` does the rest
-through the S3 API on first use: the buckets and their versioning. Every step is safe to repeat.
-versitygw has no lifecycle rules, so expiry is Canopy's own daily job (`expiry_job`), which deletes.
+`prepare` makes the one key and writes the identity file SeaweedFS reads at start
+(`storage-secrets/seaweedfs.json`), which is why `storage` starts after `api`. `ensure` does the rest
+through the S3 API on first use: the buckets, their versioning and their expiry rules. Every step is
+safe to repeat.
 
 `agent-data/config/storage.json` is optional, and names the buckets. The first is the default:
 
     {"buckets": [{"name": "transient", "expire_days": 1}, {"name": "files", "versioned": true}]}
 
-A bucket with `expire_days` is transient. Without it nothing is deleted. A bucket cannot be both. `versioned` keeps every
+A bucket with `expire_days` is transient. Without it nothing is deleted. `versioned` keeps every
 version of an object. A presigned URL works only for the hostname it was signed for, so `stage` signs
 for its audience: `stack` for a service on the stack network, `remote` for anything else, through
 CANOPY_STORAGE_PUBLIC_URL.
@@ -37,17 +37,39 @@ SECRETS = Path(os.environ.get("CANOPY_STORAGE_SECRETS", "/storage-secrets"))
 S3_URL = os.environ.get("CANOPY_STORAGE_URL", "http://storage:3900").rstrip("/")
 PUBLIC_URL = os.environ.get("CANOPY_STORAGE_PUBLIC_URL", "http://127.0.0.1:3900").rstrip("/")
 MAX_BYTES = int(os.environ.get("CANOPY_STAGE_MAX_MB", "256")) * 2**20
-REGION = "us-east-1"   # versitygw's default region, and standard clients'
-ROOT_ENV = "versitygw.env"   # sourced by the storage container at start: its root key
+REGION = "us-east-1"   # SeaweedFS accepts any region; standard clients default to this one
+KEY_NAME = "canopy-api"
+IDENTITIES = "seaweedfs.json"   # read by SeaweedFS at start (-s3.config)
+# SeaweedFS's image drops to user `seaweed` (uid 1000) before reading the identity file, so it is handed to that uid.
+STORE_UID = int(os.environ.get("CANOPY_STORAGE_UID", "1000"))
 USED = "used"   # written after the first bucket setup: the key alone exists from api's start
 MAX_EXPIRES = 7 * 86400   # the longest SigV4 allows
 DEFAULT_EXPIRES = 3600
+# Expiry is enforced by the store in the background, so allow an object to outlive its rule a little.
+EXPIRY_SLACK_DAYS = 2
 DEFAULT_BUCKETS = [{"name": "transient", "expire_days": 1}]
 VERSIONING_XML = "<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>"
 
 
 def iso_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def lifecycle_xml(days: int) -> str:
+    return ("<LifecycleConfiguration><Rule><ID>expire</ID><Status>Enabled</Status>"
+            f"<Filter><Prefix></Prefix></Filter><Expiration><Days>{days}</Days></Expiration>"
+            "</Rule></LifecycleConfiguration>")
+
+
+def lifecycle_days(xml: str) -> int | None:
+    """The days of the first enabled expiry rule, however the store namespaces its reply."""
+    for rule in ET.fromstring(xml).iter():
+        if rule.tag.rsplit("}", 1)[-1] != "Rule":
+            continue
+        fields = {e.tag.rsplit("}", 1)[-1]: e.text for e in rule.iter()}
+        if fields.get("Status") == "Enabled" and fields.get("Days"):
+            return int(fields["Days"])
+    return None
 
 
 def safe_name(name: str) -> str:
@@ -84,27 +106,32 @@ class Storage:
         self.ready: str | None = None   # the bucket config `ensure` last set up
 
     def prepare(self) -> None:
-        """Before `storage` starts: the key, and the file that gives it to the store as its root key.
+        """Before `storage` starts: the key, and the identity file that gives it to SeaweedFS.
 
-        An existing key is kept, so a restart (or an install that ran an earlier store) keeps its URLs' key.
-        The key is hex and URL-safe base64, so it needs no quoting beyond the single quotes.
+        An existing key is kept, so a restart (or an install that ran Garage before) keeps its URLs' key.
         """
         c = self._credentials()
         if not c:
             c = {"key": "CANOPY" + secrets.token_hex(7).upper(), "secret": secrets.token_urlsafe(30)}
             write_secret(self.dir / "s3.json", json.dumps(c))
-        text = f"export ROOT_ACCESS_KEY_ID='{c['key']}'\nexport ROOT_SECRET_ACCESS_KEY='{c['secret']}'"
-        path = self.dir / ROOT_ENV
-        if not path.is_file() or path.read_text() != text + "\n":
+        identities = {"identities": [{"name": KEY_NAME, "credentials": [{"accessKey": c["key"], "secretKey": c["secret"]}],
+                                      "actions": ["Admin", "Read", "Write", "List", "Tagging"]}]}
+        text = json.dumps(identities, indent=2)
+        path = self.dir / IDENTITIES
+        if not path.is_file() or path.read_text() != text:
             write_secret(path, text)
+        # The store must also get into the folder: traverse only (0711), so it still cannot list it.
+        self.dir.chmod(0o711)
+        try:
+            os.chown(path, STORE_UID, STORE_UID)
+        except PermissionError:   # not root (tests, a rootless run): the store must then run as this user
+            pass
 
     def buckets_config(self) -> list[dict]:
         path = self.config / "storage.json"
         buckets = json.loads(path.read_text())["buckets"] if path.is_file() else DEFAULT_BUCKETS
         for b in buckets:
             check_name(b["name"])
-            if b.get("expire_days") and b.get("versioned"):
-                raise ControlError(400, f"storage.json: {b['name']} cannot both expire and keep versions")
         return buckets
 
     def used(self) -> bool:
@@ -139,6 +166,15 @@ class Storage:
                 raise ControlError(502, f"storage: bucket {name} exists and is not ours")
         if spec.get("versioned"):
             self._s3("PUT", f"/{name}", {"versioning": ""}, content=VERSIONING_XML)
+        days = spec.get("expire_days")
+        if days:
+            self._s3("PUT", f"/{name}", {"lifecycle": ""}, content=lifecycle_xml(days))
+            if self._rule(name) != days:
+                raise ControlError(502, f"storage: the expiry rule on {name} did not read back")
+
+    def _rule(self, bucket: str) -> int | None:
+        r = self._s3("GET", f"/{bucket}", {"lifecycle": ""}, missing_ok=True)   # no rule is a 404
+        return lifecycle_days(r.text) if r.status_code == 200 else None
 
     def ensure(self) -> None:
         """Runs again when `storage.json` changes, so a new bucket needs no restart."""
@@ -220,15 +256,7 @@ class Storage:
 
     def _scan(self, bucket: str) -> tuple[int, int, datetime | None]:
         """Count, total bytes and the oldest current object, by listing (the S3 API has no totals)."""
-        count, size, oldest = 0, 0, None
-        for _, length, when in self._objects(bucket):
-            count, size = count + 1, size + length
-            oldest = when if oldest is None or when < oldest else oldest
-        return count, size, oldest
-
-    def _objects(self, bucket: str):
-        """(key, bytes, last modified) of every current object, a page at a time."""
-        token = None
+        count, size, oldest, token = 0, 0, None, None
         while True:
             query = {"list-type": "2", **({"continuation-token": token} if token else {})}
             root = ET.fromstring(self._s3("GET", f"/{bucket}", query).text)
@@ -236,27 +264,35 @@ class Storage:
                 if item.tag.rsplit("}", 1)[-1] != "Contents":
                     continue
                 fields = {e.tag.rsplit("}", 1)[-1]: e.text for e in item}
-                yield (fields["Key"], int(fields.get("Size") or 0),
-                       datetime.fromisoformat(fields["LastModified"].replace("Z", "+00:00")))
+                count += 1
+                size += int(fields.get("Size") or 0)
+                when = datetime.fromisoformat(fields["LastModified"].replace("Z", "+00:00"))
+                oldest = when if oldest is None or when < oldest else oldest
             token = next((e.text for e in root.iter() if e.tag.rsplit("}", 1)[-1] == "NextContinuationToken"), None)
             if not token:
-                return
+                return count, size, oldest
 
     def expiry_job(self, now: datetime | None = None) -> str:
-        """Delete what has outlived its bucket's `expire_days`. The store has no lifecycle rules, so this is the rule."""
+        """The store accepts a rule and reports nothing about running it, so look at what is left."""
         if not self.used():
             return "storage has not been used"
         self.ensure()
-        now, lines = now or datetime.now(timezone.utc), []
+        now, lines, late = now or datetime.now(timezone.utc), [], []
         for spec in self.buckets_config():
             days = spec.get("expire_days")
             if not days:
                 continue
-            name, cutoff = spec["name"], now - timedelta(days=days)
-            old = [key for key, _, when in self._objects(name) if when < cutoff]   # listed in full before deleting
-            for key in old:
-                self._s3("DELETE", f"/{name}/{key}", missing_ok=True)   # presign encodes the path
-            lines.append(f"{name}: deleted {len(old)} older than {days} days")
+            name = spec["name"]
+            if self._rule(name) != days:
+                late.append(f"{name}: the expiry rule is missing or changed")
+                continue
+            count, _, oldest = self._scan(name)
+            age = (now - oldest).total_seconds() / 86400 if oldest else 0
+            lines.append(f"{name}: {count} objects, oldest {age:.1f} days, rule {days}")
+            if age > days + EXPIRY_SLACK_DAYS:
+                late.append(f"{name}: an object is {age:.1f} days old, past its {days} day rule")
+        if late:
+            raise ControlError(500, "; ".join(late))
         return "; ".join(lines) or "no transient buckets"
 
     def actions(self) -> dict:
