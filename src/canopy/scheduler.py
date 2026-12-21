@@ -202,7 +202,7 @@ class Scheduler:
         `canopy update` that lands during a job into a rollback."""
         now, jobs = self.clock(), self.jobs()
         last = {r["job"]: r for r in self.db.execute(
-            "SELECT DISTINCT ON (job) job, ok, left(output, 300) AS output FROM system.job_runs "
+            "SELECT DISTINCT ON (job) job, ok, left(output || '', 300) AS output FROM system.job_runs "
             "WHERE finished IS NOT NULL AND output IS DISTINCT FROM %s ORDER BY job, id DESC", (INTERRUPTED,))}
         good = {r["job"]: r["at"] for r in self.db.execute(
             "SELECT job, extract(epoch FROM max(started))::float8 AS at FROM system.job_runs "

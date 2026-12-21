@@ -36,7 +36,9 @@ x-canopy-env: &canopy-env
 services:
   db:
     logging: *logging
-    image: pgvector/pgvector:0.8.1-pg17
+    # Not 0.8.1-pg17: its PostgreSQL 17.8 fails to cut long non-ASCII text ("invalid byte sequence for encoding").
+    # Keep the Debian release when bumping: a new glibc changes text sorting, and existing indexes need a REINDEX.
+    image: pgvector/pgvector:0.8.7-pg17-bookworm
     environment:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-canopy}   # no published port
       GATEWAY_DB_PASSWORD: ${GATEWAY_DB_PASSWORD:-canopy}

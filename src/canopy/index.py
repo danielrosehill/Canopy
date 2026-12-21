@@ -404,10 +404,14 @@ def embed(texts: list[str], timeout: float = 120) -> list[list[float]]:
 
 def _pending(db: store.Db) -> list[store.Row]:
     """One row per distinct text: records sharing a text share a vector. Only the part of the body that
-    `embed_text` uses is read, so a first embed of a large catalogue does not hold every body in memory."""
+    `embed_text` uses is read, so a first embed of a large catalogue does not hold every body in memory.
+
+    `body || ''` makes Postgres read the whole value before cutting it. PostgreSQL 17.8 (and 14.21, 15.16, 16.12,
+    18.2) cuts a long stored text by bytes first, and raises "invalid byte sequence for encoding" when that
+    splits a character."""
     return db.execute(
-        "SELECT DISTINCT ON (embed_key) id, kind, plugin, name, description, left(body, 2000) AS body, embed_key "
-        "FROM records "
+        "SELECT DISTINCT ON (embed_key) id, kind, plugin, name, description, "
+        "left(body || '', 2000) AS body, embed_key FROM records "
         "WHERE embedding IS NULL OR embed_model IS DISTINCT FROM %s ORDER BY embed_key, id",
         (EMBED_MODEL,)).fetchall()
 

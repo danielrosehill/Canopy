@@ -73,6 +73,13 @@ def test_changed_text_loses_its_vector_and_goes_back_to_pending(embedder):
     assert ix.pending_estimate(cat.db)["records"] == 1
 
 
+def test_long_non_ascii_bodies_are_read_for_embedding(embedder):
+    """PostgreSQL 17.8 raised "invalid byte sequence for encoding" when a byte cut split a character.
+    Three offsets, so one of them splits whatever the cut."""
+    store(*({**rec(f"skill:p/{n}", description=f"Offset {n}"), "body": "a" * n + "\u2014" * 5000} for n in range(3)))
+    assert ix.embed_pending(cat.db) == (3, None)
+
+
 def test_a_vector_from_another_model_counts_as_pending(embedder, monkeypatch):
     store(rec("skill:p/a"))
     ix.embed_pending(cat.db)

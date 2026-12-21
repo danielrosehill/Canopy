@@ -12,7 +12,7 @@ One image, `danielrosehill/canopy` on Docker Hub, with a mirror at `ghcr.io/dani
 | Service | Module | Reachable from | State |
 | --- | --- | --- | --- |
 | `gateway` | MCPJungle `0.4.7-stdio` | `127.0.0.1:8080` | Postgres |
-| `db` | `pgvector/pgvector:0.8.1-pg17` | Stack network | `data/postgres` |
+| `db` | `pgvector/pgvector:0.8.7-pg17-bookworm` | Stack network | `data/postgres` |
 | `catalogue` | `canopy.catalogue`, `canopy.index` | Stack network | `data/catalogue` (a cache) |
 | `toolbox` | `canopy.toolbox` | Stack network | None |
 | `api` | `canopy.api`, `canopy.control` | `127.0.0.1:8090` | `data/api`, `data/admin`, `data/tokens` |

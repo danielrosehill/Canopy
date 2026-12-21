@@ -42,6 +42,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+      # The full stack's images (Ollama's CUDA libraries above all) no longer fit beside the runner's preinstalled SDKs:
+      # "no space left on device", 2026-12-21. Nothing here uses them.
+      - name: Free disk space on the runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
       - run: tests/contract/backup.sh
 
   storage:
